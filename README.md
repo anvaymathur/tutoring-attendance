@@ -1,43 +1,63 @@
 # Tutoring Attendance
 
-Self-service attendance for a tutoring program. Tutors and students open the web page, type the daily code from the whiteboard, and sign themselves in. Every sign-in is written straight to a Google Sheet, tutors earn volunteer hours automatically, and a coordinator dashboard shows who is (and isn't) showing up.
+Self-service attendance for a tutoring program. Tutors and students open the web page, type the daily code from the whiteboard, and sign themselves in. Sign-ins are written straight into the tutor hour log in Google Sheets, volunteer hours add up through the sheet's own formula, and a coordinator dashboard shows who is (and isn't) showing up.
 
-## How it works
+## Where the data lives
 
-**Sign-in page (`/`)** — enter today's code, choose student or tutor, type your name and email.
+**The Google Sheet is the database.** There is no separate database server: every sign-in reads and writes the spreadsheet directly, so the sheet and the dashboard can never disagree, and you can keep editing the sheet by hand.
 
-- The name and email are looked up in the Google Sheet. Email is matched first, then name (ignoring capitals and extra spaces).
-- If the person is found, today's column is marked `Present` on their row.
-- If they aren't found, a new row is added with their name and email, marked present for today. Earlier dates are left untouched.
-- A near-miss name ("Jordon Lee" vs "Jordan Lee") asks "Is this you?" instead of silently creating a duplicate.
-- Tutors must give an email; it's optional for students. The phone remembers the name and email for next time.
-- Signing in twice on the same day does nothing.
+When the Google settings are missing (for example when you run the app on your own computer to try it out), the app saves to a file, `.data/sheets.json`, in the project folder instead. That file stays on that computer and is never uploaded to GitHub.
 
-**Coordinator dashboard (`/admin`)** — password protected.
+## The spreadsheet format
 
-- **Today's code**: a new 5-character code is generated automatically each day. Show it full screen for a projector, or replace it with "New code". There's also a QR code that opens the sign-in page.
-- **Signed in today**: live list (refreshes every 15 seconds), counts, and which regular tutors haven't arrived yet.
-- **Mark someone present by hand** for anyone without a phone.
-- **Tutors**: attendance rate, volunteer hours, last attended, and a status. A tutor is flagged **Not showing up** when they've missed the last two or more sessions or attended fewer than 60% since joining, and **Inconsistent** below 80%.
+The app works with the **Weekly Log** tab of the tutor hour log as it is:
+
+| Hours | Day of the Week and Assigned Tutors | Email | Tutoring Grade | 1 on 1 Tutoring | Sep 28 - Oct 2 | Oct 5 - Oct 9 | … | Extra Hours |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Tuesday | | | | | 4 | 5 | … | |
+| `=SUMOFHOURS(E3:Q3, R3)` | Name | email | 12 | YES | P | A | … | |
+| Thursday | | | | | 4 | 5 | … | |
+| … | | | | | | | | |
+
+- A row whose first cell is a weekday name starts that day's section; the tutors assigned to that day follow it.
+- One column per week, labelled like `Nov 9 - Nov 13`. Cells hold `P` (present), `A` (absent), `N` (notified absence), `.` or `N/A`.
+- Columns are found by their header text, so they can be reordered. Notes in names such as `- Exec` or `(first 2 weeks thursday)` are ignored when matching.
+
+The app also keeps four tabs of its own in the same spreadsheet and creates them if they're missing: `Students` (one column per session date), `Sign-in Log` (every sign-in with a timestamp), `Codes` (daily codes) and `Closed Weeks` (which weeks have had absences filled in).
+
+## What happens when someone signs in
+
+**Tutors**
+
+1. The typed email is matched against the Email column, then the name against the tutor column (ignoring capitals, word order, hyphens and the notes above).
+2. Their cell for the current week is set to `P`. The Hours formula does the rest.
+3. If the name is close but not exact ("Sam Lee" vs "Sam L"), they're asked "Is this you?" rather than being added twice.
+4. If they aren't on the log, a row is inserted at the end of today's day section (or the first section if today has none) with their name, email, the hours formula and `P` for this week only. Earlier weeks are left blank.
+5. A second sign-in on a different day in the same week adds 1 to **Extra Hours**. Signing in twice on one day does nothing.
+6. If the sheet has no column for the current week yet, one is inserted before Extra Hours and the Hours formulas are extended to cover it.
+
+**Students** are matched the same way in the `Students` tab and marked `Present` under today's date.
+
+## End of each week
+
+Once a week is over (after Sunday), every tutor with a blank cell for that week is marked `A`. To avoid filling in absences that didn't happen:
+
+- a day's section is skipped if nobody in it was present that week (no session, e.g. a holiday);
+- only weeks in which the app recorded at least one tutor sign-in are closed, so older hand-kept weeks are never rewritten;
+- tutors who joined in a later week are skipped;
+- existing marks (`P`, `N`, `.` …) are never overwritten.
+
+On Vercel this runs every Monday from the schedule in `vercel.json` (set `CRON_SECRET`). It also runs the next time someone opens the dashboard, so it still happens without the schedule.
+
+## Coordinator dashboard (`/admin`)
+
+- **Today's code** — generated automatically each day; show it full screen, replace it, or share the QR code.
+- **Signed in today** — live list, and which of today's assigned tutors haven't arrived.
+- **Mark someone present by hand** — for anyone without a phone.
+- **Add member** — adds a tutor (day, grade, 1 on 1) or student to the spreadsheet without marking attendance.
+- **Tutors** — hours, attendance rate, last week attended and a status, filterable by day. *Not showing up* means absent without notice for the last two or more weeks, or for more than 40% of their weeks; *Inconsistent* means more than 20%. Notified absences (`N`) don't count against anyone.
 - **Students** and a spreadsheet-style **Attendance sheet** view.
 - **Download CSV** for tutors or students.
-
-## The Google Sheet
-
-The app creates and maintains four tabs in your spreadsheet:
-
-| Tab | Columns |
-| --- | --- |
-| `Tutors` | Name, Email, Joined, Total Hours, Sessions Attended, then one column per session date |
-| `Students` | Name, Email, Joined, Sessions Attended, then one column per session date |
-| `Sign-in Log` | Timestamp, Date, Name, Email, Role, Note |
-| `Codes` | Date, Code, Created |
-
-- Each session adds a date column (e.g. `2026-11-15`); attendees get `Present`.
-- *Total Hours* and *Sessions Attended* are sheet formulas, so they stay right if you edit cells by hand.
-- You can type `Excused` in a cell and that session won't count against the person.
-- **Bringing an existing roster:** paste names into the `Name` column (and emails into `Email`) of the `Tutors` / `Students` tabs, keeping the header row as above. They'll be matched when those people sign in.
-- A session "exists" once at least one person signs in that day.
 
 ## Setup
 
@@ -45,7 +65,7 @@ The app creates and maintains four tabs in your spreadsheet:
 
 1. In [Google Cloud Console](https://console.cloud.google.com/), create a project and enable the **Google Sheets API**.
 2. Go to **IAM & Admin → Service Accounts**, create a service account, then **Keys → Add key → JSON**. A JSON file downloads.
-3. Create (or open) your Google Sheet and **Share** it with the service account's email address (`...@...iam.gserviceaccount.com`) as an **Editor**.
+3. Open your tutor hour log in Google Sheets and **Share** it with the service account's email address (`...@...iam.gserviceaccount.com`) as an **Editor**.
 4. Copy the sheet ID from its URL: `docs.google.com/spreadsheets/d/<THIS PART>/edit`.
 
 ### 2. Environment variables
@@ -58,6 +78,8 @@ Copy `.env.example` to `.env.local` and fill it in:
 | `GOOGLE_SHEET_ID` | From step 4 above. |
 | `GOOGLE_SERVICE_ACCOUNT_EMAIL` | `client_email` in the JSON key file. |
 | `GOOGLE_PRIVATE_KEY` | `private_key` in the JSON key file, in quotes, keeping the `\n` sequences. |
+| `CRON_SECRET` | Random string. Lets Vercel run the weekly job. |
+| `TUTOR_TAB` | Optional. Name of the tutor log tab. Default `Weekly Log`. |
 | `TIMEZONE` | Optional. Decides when "today" rolls over. Default `America/New_York`. |
 | `HOURS_PER_SESSION` | Optional. Default `1`. |
 | `ORG_NAME` | Optional. Title shown on the pages. |
@@ -70,7 +92,11 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:3000. Without the Google variables the app saves to `.data/sheets.json` instead, which is handy for trying it out but is not for production.
+Open http://localhost:3000. Without the Google variables the app uses `.data/sheets.json`. To load a downloaded copy of the hour log into that file:
+
+```bash
+python scripts/import_xlsx.py "path/to/TUTORS hour log.xlsx"
+```
 
 ### 4. Deploy to Vercel
 
@@ -80,8 +106,10 @@ Open http://localhost:3000. Without the Google variables the app saves to `.data
 
 ## Notes
 
-- Google limits writes to about 60 per minute per service account. The app retries automatically when it hits the limit, so a large rush signs in slightly slower rather than failing.
-- The daily code keeps people from signing in from home. Anyone in the room can still type someone else's name, so the sign-in log (with timestamps) is there for spot checks.
+- Week labels have no year, so each one is read as the date closest to today.
+- If two columns cover the same week, sign-ins go to the first one.
+- Google limits writes to about 60 per minute per service account. The app retries automatically, so a large rush signs in slightly slower rather than failing.
+- The daily code keeps people from signing in from home. Anyone in the room can still type someone else's name, so the Sign-in Log is there for spot checks.
 
 ## Tech
 

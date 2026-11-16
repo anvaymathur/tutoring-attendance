@@ -2,15 +2,17 @@
 
 import QRCode from "qrcode";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { Overview, Person, PersonStatus, Roster } from "@/lib/attendance";
+import type { Mark, Overview, Person, PersonStatus, Roster } from "@/lib/attendance";
 
 type Data = Overview & { sheetUrl: string | null };
 type Role = "tutor" | "student";
+type Reload = () => Promise<void>;
 
 const card = "rounded-2xl border border-slate-200 bg-white shadow-sm";
 const field =
   "rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-indigo-500 focus:ring-4 focus:ring-indigo-100";
 const btn = "rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium hover:bg-slate-50 disabled:opacity-60";
+const primary = "rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-60";
 
 const STATUS: Record<PersonStatus, { label: string; cls: string; order: number }> = {
   "at-risk": { label: "Not showing up", cls: "bg-rose-100 text-rose-700", order: 0 },
@@ -19,12 +21,29 @@ const STATUS: Record<PersonStatus, { label: string; cls: string; order: number }
   new: { label: "New", cls: "bg-slate-100 text-slate-600", order: 3 },
 };
 
-const shortDate = (d: string) => {
-  const [, m, day] = d.split("-");
-  return `${Number(m)}/${Number(day)}`;
+const MARK: Record<Mark, { word: string; dot: string }> = {
+  P: { word: "present", dot: "bg-emerald-500" },
+  A: { word: "absent", dot: "bg-rose-400" },
+  N: { word: "notified absence", dot: "bg-sky-300" },
+  "": { word: "nothing recorded", dot: "bg-slate-100" },
+};
+
+/** "2026-11-15" -> "11/15"; "Nov 9 - Nov 13" -> "Nov 9". */
+const shortSession = (s: string) => {
+  const iso = /^\d{4}-(\d{2})-(\d{2})$/.exec(s);
+  return iso ? `${Number(iso[1])}/${Number(iso[2])}` : s.split(/\s*[-–—]\s*/)[0];
 };
 const longDate = (d: string) =>
   new Date(`${d}T12:00:00`).toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
+
+async function post(url: string, body: object) {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return { ok: res.ok, data: await res.json().catch(() => ({})) };
+}
 
 export default function AdminDashboard({ orgName }: { orgName: string }) {
   const [data, setData] = useState<Data | null>(null);
@@ -39,12 +58,11 @@ export default function AdminDashboard({ orgName }: { orgName: string }) {
         return;
       }
       const body = await res.json();
+      setAuthed(true);
       if (!res.ok) {
-        setAuthed(true);
         setLoadError(body.message || "Something went wrong.");
         return;
       }
-      setAuthed(true);
       setLoadError("");
       setData(body);
     } catch {
@@ -107,7 +125,7 @@ export default function AdminDashboard({ orgName }: { orgName: string }) {
       {data && (
         <>
           <Today data={data} reload={load} />
-          <Rosters data={data} />
+          <Rosters data={data} reload={load} />
         </>
       )}
     </div>
@@ -126,14 +144,10 @@ function Login({ orgName, onDone }: { orgName: string; onDone: () => void }) {
           e.preventDefault();
           setBusy(true);
           setError("");
-          const res = await fetch("/api/admin/login", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ password }),
-          });
+          const res = await post("/api/admin/login", { password });
           setBusy(false);
           if (res.ok) onDone();
-          else setError((await res.json()).message || "Couldn't log in.");
+          else setError(res.data.message || "Couldn't log in.");
         }}
       >
         <div>
@@ -159,10 +173,7 @@ function Login({ orgName, onDone }: { orgName: string; onDone: () => void }) {
             {error}
           </p>
         )}
-        <button
-          disabled={busy}
-          className="w-full rounded-lg bg-indigo-600 px-4 py-2.5 font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
-        >
+        <button disabled={busy} className={`${primary} w-full py-2.5`}>
           {busy ? "Checking…" : "Log in"}
         </button>
       </form>
@@ -170,7 +181,7 @@ function Login({ orgName, onDone }: { orgName: string; onDone: () => void }) {
   );
 }
 
-function Today({ data, reload }: { data: Data; reload: () => Promise<void> }) {
+function Today({ data, reload }: { data: Data; reload: Reload }) {
   const [qr, setQr] = useState("");
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
@@ -185,10 +196,12 @@ function Today({ data, reload }: { data: Data; reload: () => Promise<void> }) {
 
   const tutorsIn = data.today.filter((t) => t.role === "Tutor").length;
   const studentsIn = data.today.length - tutorsIn;
-  const missingTutors = data.tutors.people.filter(
-    (p) => p.status !== "new" && p.marks[data.tutors.sessions.indexOf(data.date)] !== "P",
-  );
-  const sessionOpen = data.today.length > 0;
+  // Tutors assigned to today's day who haven't been marked present this week.
+  const weekIndex = data.tutors.sessions.indexOf(data.currentWeek);
+  const missingTutors =
+    data.today.length > 0
+      ? data.tutors.people.filter((p) => p.day === data.weekday && (weekIndex < 0 || p.marks[weekIndex] !== "P"))
+      : [];
 
   async function newCode() {
     if (!window.confirm("Replace today's code? The current one will stop working.")) return;
@@ -244,7 +257,10 @@ function Today({ data, reload }: { data: Data; reload: () => Promise<void> }) {
 
       <div className={`${card} flex flex-col p-6`}>
         <div className="flex flex-wrap items-end justify-between gap-3">
-          <h2 className="text-sm font-medium text-slate-500">Signed in today</h2>
+          <h2 className="text-sm font-medium text-slate-500">
+            Signed in today
+            {data.currentWeek && <span className="ml-2 text-slate-400">· week of {data.currentWeek}</span>}
+          </h2>
           <div className="flex gap-5 text-sm">
             <Stat n={tutorsIn} label="tutors" />
             <Stat n={studentsIn} label="students" />
@@ -270,9 +286,11 @@ function Today({ data, reload }: { data: Data; reload: () => Promise<void> }) {
           )}
         </div>
 
-        {sessionOpen && missingTutors.length > 0 && (
+        {missingTutors.length > 0 && (
           <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
-            <span className="font-medium">Tutors not here yet ({missingTutors.length}):</span>{" "}
+            <span className="font-medium">
+              {data.weekday} tutors not here yet ({missingTutors.length}):
+            </span>{" "}
             {missingTutors.map((p) => p.name).join(", ")}
           </p>
         )}
@@ -291,30 +309,30 @@ function Stat({ n, label }: { n: number; label: string }) {
   );
 }
 
-function ManualAdd({ reload }: { reload: () => Promise<void> }) {
+function ManualAdd({ reload }: { reload: Reload }) {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<Role>("tutor");
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
 
-  async function send(extra: object = {}) {
+  async function send(extra: object = {}): Promise<void> {
     setBusy(true);
     setMsg("");
-    const res = await fetch("/api/admin/mark", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, email, role, ...extra }),
-    });
-    const r = await res.json();
+    const { ok, data: r } = await post("/api/admin/mark", { name, email, role, ...extra });
     setBusy(false);
     if (r.status === "confirm") {
-      if (window.confirm(`"${r.suggestion}" is already on the list. Mark them present?\n\nCancel adds "${name}" as a new person.`))
-        return send({ name: r.suggestion, confirmed: true });
-      return send({ forceNew: true });
+      const yes = window.confirm(
+        `"${r.suggestion}" (${r.detail}) is already on the list. Mark them present?\n\nCancel adds "${name}" as a new person.`,
+      );
+      return send(yes ? { name: r.suggestion, confirmRow: r.row } : { forceNew: true });
     }
-    if (r.status === "error" || !res.ok) return setMsg(r.message || "Couldn't save.");
-    setMsg(r.status === "already" ? `${r.name} was already signed in.` : `${r.name} marked present${r.isNew ? " and added to the roster" : ""}.`);
+    if (r.status === "error" || !ok) return setMsg(r.message || "Couldn't save.");
+    setMsg(
+      r.status === "already"
+        ? `${r.name} was already marked present.`
+        : `${r.name} marked present${r.isNew ? " and added to the roster" : r.extraHour ? " (extra hour this week)" : ""}.`,
+    );
     setName("");
     setEmail("");
     await reload();
@@ -350,8 +368,8 @@ function ManualAdd({ reload }: { reload: () => Promise<void> }) {
           <option value="tutor">Tutor</option>
           <option value="student">Student</option>
         </select>
-        <button disabled={busy} className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-60">
-          Add
+        <button disabled={busy} className={primary}>
+          Mark present
         </button>
       </div>
       {msg && <p className="mt-2 text-sm text-slate-600">{msg}</p>}
@@ -359,18 +377,126 @@ function ManualAdd({ reload }: { reload: () => Promise<void> }) {
   );
 }
 
-function Rosters({ data }: { data: Data }) {
+function AddMember({ days, reload, onClose }: { days: string[]; reload: Reload; onClose: () => void }) {
+  const [role, setRole] = useState<Role>("tutor");
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [day, setDay] = useState(days[0] ?? "");
+  const [grade, setGrade] = useState("");
+  const [oneOnOne, setOneOnOne] = useState("");
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  return (
+    <form
+      className="mx-4 mt-4 rounded-xl border border-indigo-100 bg-indigo-50/50 p-4 sm:mx-6"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setBusy(true);
+        setMsg(null);
+        const { data: r } = await post("/api/admin/members", { role, name, email, day, grade, oneOnOne });
+        setBusy(false);
+        if (!r.ok) return setMsg({ ok: false, text: r.message || "Couldn't add them." });
+        setMsg({
+          ok: true,
+          text: `${r.name} added to the ${role === "tutor" ? `${day} tutors` : "students"} in the spreadsheet.`,
+        });
+        setName("");
+        setEmail("");
+        await reload();
+      }}
+    >
+      <div className="flex items-center justify-between">
+        <p className="text-sm font-semibold">Add a new member</p>
+        <button type="button" onClick={onClose} className="text-sm text-slate-500 hover:text-slate-800">
+          Close
+        </button>
+      </div>
+      <p className="mt-0.5 text-xs text-slate-500">
+        Adds a row to the spreadsheet. Attendance isn&apos;t marked — they sign in as usual.
+      </p>
+      <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-6">
+        <select aria-label="Role" value={role} onChange={(e) => setRole(e.target.value as Role)} className={field}>
+          <option value="tutor">Tutor</option>
+          <option value="student">Student</option>
+        </select>
+        <input
+          aria-label="Full name"
+          required
+          placeholder="Full name"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          className={`${field} lg:col-span-2`}
+        />
+        <input
+          aria-label="Email"
+          type="email"
+          placeholder="Email"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          className={`${field} lg:col-span-2`}
+        />
+        {role === "tutor" && (
+          <>
+            <select aria-label="Assigned day" required value={day} onChange={(e) => setDay(e.target.value)} className={field}>
+              {days.map((d) => (
+                <option key={d}>{d}</option>
+              ))}
+            </select>
+            <select aria-label="Tutoring grade" value={grade} onChange={(e) => setGrade(e.target.value)} className={field}>
+              <option value="">Grade…</option>
+              {["9", "10", "11", "12"].map((g) => (
+                <option key={g}>{g}</option>
+              ))}
+            </select>
+            <input
+              aria-label="1 on 1 tutoring"
+              list="one-on-one-options"
+              placeholder="1 on 1 (YES, NO, …)"
+              value={oneOnOne}
+              onChange={(e) => setOneOnOne(e.target.value)}
+              className={`${field} lg:col-span-2`}
+            />
+            <datalist id="one-on-one-options">
+              {["YES", "NO", "-", "GR 9 PROG", "GR 10 PROG"].map((o) => (
+                <option key={o} value={o} />
+              ))}
+            </datalist>
+          </>
+        )}
+        <button disabled={busy} className={primary}>
+          {busy ? "Adding…" : "Add member"}
+        </button>
+      </div>
+      {msg && (
+        <p role="status" className={`mt-2 text-sm ${msg.ok ? "text-emerald-700" : "text-rose-700"}`}>
+          {msg.text}
+        </p>
+      )}
+    </form>
+  );
+}
+
+function Rosters({ data, reload }: { data: Data; reload: Reload }) {
   const [tab, setTab] = useState<"tutors" | "students" | "grid">("tutors");
   const [gridRole, setGridRole] = useState<Role>("tutor");
+  const [day, setDay] = useState("");
   const [query, setQuery] = useState("");
+  const [adding, setAdding] = useState(false);
 
-  const flagged = data.tutors.people.filter((p) => p.status === "at-risk").length;
+  const showingTutors = tab === "tutors" || (tab === "grid" && gridRole === "tutor");
+  const tutors = useMemo(
+    () => ({ ...data.tutors, people: day ? data.tutors.people.filter((p) => p.day === day) : data.tutors.people }),
+    [data.tutors, day],
+  );
+  const flagged = tutors.people.filter((p) => p.status === "at-risk").length;
   const tabs = [
     { id: "tutors", label: `Tutors (${data.tutors.people.length})` },
     { id: "students", label: `Students (${data.students.people.length})` },
     { id: "grid", label: "Attendance sheet" },
   ] as const;
-  const exportRole = tab === "students" || (tab === "grid" && gridRole === "student") ? "student" : "tutor";
+  const pill = (active: boolean) =>
+    `rounded-full px-3 py-1 text-sm font-medium ${active ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"}`;
 
   return (
     <section className={`${card} mt-4`}>
@@ -398,10 +524,31 @@ function Rosters({ data }: { data: Data }) {
             onChange={(e) => setQuery(e.target.value)}
             className={`${field} w-40`}
           />
-          <a href={`/api/admin/export?role=${exportRole}`} className={btn}>
+          <a href={`/api/admin/export?role=${showingTutors ? "tutor" : "student"}`} className={btn}>
             Download CSV
           </a>
+          <button className={primary} onClick={() => setAdding((v) => !v)}>
+            + Add member
+          </button>
         </div>
+      </div>
+
+      {adding && <AddMember days={data.days} reload={reload} onClose={() => setAdding(false)} />}
+
+      <div className="flex flex-wrap gap-2 px-4 pt-4 sm:px-6">
+        {tab === "grid" &&
+          (["tutor", "student"] as const).map((r) => (
+            <button key={r} onClick={() => setGridRole(r)} aria-pressed={gridRole === r} className={`${pill(gridRole === r)} capitalize`}>
+              {r}s
+            </button>
+          ))}
+        {tab === "grid" && showingTutors && <span className="mx-1 w-px bg-slate-200" />}
+        {showingTutors &&
+          ["", ...data.days].map((d) => (
+            <button key={d} onClick={() => setDay(d)} aria-pressed={day === d} className={pill(day === d)}>
+              {d || "All days"}
+            </button>
+          ))}
       </div>
 
       {tab === "tutors" && flagged > 0 && (
@@ -409,31 +556,13 @@ function Rosters({ data }: { data: Data }) {
           <span className="font-semibold">
             {flagged} {flagged === 1 ? "tutor isn't" : "tutors aren't"} showing up consistently.
           </span>{" "}
-          They&apos;ve missed the last two or more sessions, or come to fewer than 60% since joining.
+          They&apos;ve been absent without notice for the last two or more weeks, or for more than 40% of their weeks.
         </p>
       )}
 
-      {tab === "tutors" && <PeopleTable roster={data.tutors} query={query} showHours />}
+      {tab === "tutors" && <PeopleTable roster={tutors} query={query} tutors />}
       {tab === "students" && <PeopleTable roster={data.students} query={query} />}
-      {tab === "grid" && (
-        <>
-          <div className="flex gap-2 px-4 pt-4 sm:px-6">
-            {(["tutor", "student"] as const).map((r) => (
-              <button
-                key={r}
-                onClick={() => setGridRole(r)}
-                aria-pressed={gridRole === r}
-                className={`rounded-full px-3 py-1 text-sm font-medium capitalize ${
-                  gridRole === r ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-                }`}
-              >
-                {r}s
-              </button>
-            ))}
-          </div>
-          <Grid roster={gridRole === "tutor" ? data.tutors : data.students} query={query} today={data.date} />
-        </>
-      )}
+      {tab === "grid" && <Grid roster={gridRole === "tutor" ? tutors : data.students} query={query} />}
     </section>
   );
 }
@@ -449,7 +578,7 @@ function Empty({ text }: { text: string }) {
   return <p className="px-6 py-12 text-center text-sm text-slate-400">{text}</p>;
 }
 
-function PeopleTable({ roster, query, showHours }: { roster: Roster; query: string; showHours?: boolean }) {
+function PeopleTable({ roster, query, tutors }: { roster: Roster; query: string; tutors?: boolean }) {
   const filtered = useFiltered(roster.people, query);
   const people = useMemo(
     () =>
@@ -458,29 +587,35 @@ function PeopleTable({ roster, query, showHours }: { roster: Roster; query: stri
       ),
     [filtered],
   );
-  if (roster.people.length === 0) return <Empty text="Nobody on this list yet. People are added automatically the first time they sign in." />;
+  if (roster.people.length === 0)
+    return <Empty text="Nobody on this list yet. Use “Add member”, or people are added the first time they sign in." />;
   if (people.length === 0) return <Empty text="No one matches that search." />;
+  const recent = roster.sessions.slice(-8);
 
   return (
     <div className="overflow-x-auto p-2 sm:p-4">
-      <table className="w-full min-w-[40rem] text-left text-sm">
+      <table className="w-full min-w-[44rem] text-left text-sm">
         <thead className="text-xs text-slate-500">
           <tr>
             <th className="px-3 py-2 font-medium">Name</th>
+            {tutors && <th className="px-3 py-2 font-medium">Day</th>}
             <th className="px-3 py-2 font-medium">Status</th>
             <th className="px-3 py-2 font-medium">Attendance</th>
-            {showHours && <th className="px-3 py-2 text-right font-medium">Hours</th>}
+            {tutors && <th className="px-3 py-2 text-right font-medium">Hours</th>}
             <th className="px-3 py-2 font-medium">Last attended</th>
-            <th className="px-3 py-2 font-medium">Recent sessions</th>
+            <th className="px-3 py-2 font-medium">Recent {tutors ? "weeks" : "sessions"}</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-slate-100">
-          {people.map((p) => (
-            <tr key={`${p.name}|${p.email}`}>
+          {people.map((p, n) => (
+            <tr key={`${p.name}|${p.day}|${n}`}>
               <td className="px-3 py-2.5">
                 <div className="font-medium">{p.name}</div>
-                {p.email && <div className="text-xs text-slate-400">{p.email}</div>}
+                <div className="text-xs text-slate-400">
+                  {[p.grade && `Grade ${p.grade}`, p.email].filter(Boolean).join(" · ")}
+                </div>
               </td>
+              {tutors && <td className="px-3 py-2.5 text-slate-600">{p.day}</td>}
               <td className="px-3 py-2.5">
                 <span className={`inline-block rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap ${STATUS[p.status].cls}`}>
                   {STATUS[p.status].label}
@@ -493,23 +628,18 @@ function PeopleTable({ roster, query, showHours }: { roster: Roster; query: stri
                   {p.attended} of {p.expected}
                 </span>
               </td>
-              {showHours && <td className="px-3 py-2.5 text-right font-medium tabular-nums">{p.hours}</td>}
-              <td className="px-3 py-2.5 whitespace-nowrap text-slate-600">{p.lastAttended ? shortDate(p.lastAttended) : "—"}</td>
+              {tutors && (
+                <td className="px-3 py-2.5 text-right font-medium tabular-nums">
+                  {p.hours}
+                  {p.extraHours > 0 && <div className="text-xs font-normal text-slate-400">incl. {p.extraHours} extra</div>}
+                </td>
+              )}
+              <td className="px-3 py-2.5 whitespace-nowrap text-slate-600">{p.lastAttended ? shortSession(p.lastAttended) : "—"}</td>
               <td className="px-3 py-2.5">
                 <div className="flex gap-1">
-                  {p.marks.slice(-8).map((m, i) => {
-                    const date = roster.sessions.slice(-8)[i];
-                    const before = p.joined && date < p.joined;
-                    return (
-                      <span
-                        key={date}
-                        title={`${date}: ${m === "P" ? "present" : m === "E" ? "excused" : before ? "not joined yet" : "absent"}`}
-                        className={`h-4 w-4 rounded ${
-                          m === "P" ? "bg-emerald-500" : m === "E" ? "bg-sky-300" : before ? "bg-slate-100" : "bg-rose-300"
-                        }`}
-                      />
-                    );
-                  })}
+                  {p.marks.slice(-8).map((m, i) => (
+                    <span key={i} title={`${recent[i]}: ${MARK[m].word}`} className={`h-4 w-4 rounded ${MARK[m].dot}`} />
+                  ))}
                 </div>
               </td>
             </tr>
@@ -520,7 +650,7 @@ function PeopleTable({ roster, query, showHours }: { roster: Roster; query: stri
   );
 }
 
-function Grid({ roster, query, today }: { roster: Roster; query: string; today: string }) {
+function Grid({ roster, query }: { roster: Roster; query: string }) {
   const people = useFiltered(roster.people, query);
   if (roster.sessions.length === 0) return <Empty text="No sessions recorded yet." />;
   return (
@@ -529,30 +659,31 @@ function Grid({ roster, query, today }: { roster: Roster; query: string; today: 
         <thead>
           <tr>
             <th className="sticky left-0 z-10 bg-white px-3 py-2 text-left text-xs font-medium text-slate-500">Name</th>
-            {roster.sessions.map((d) => (
-              <th
-                key={d}
-                title={d}
-                className={`px-2 py-2 text-center text-xs font-medium tabular-nums ${d === today ? "text-indigo-700" : "text-slate-500"}`}
-              >
-                {shortDate(d)}
+            {roster.sessions.map((s, i) => (
+              <th key={i} title={s} className="px-2 py-2 text-center text-xs font-medium whitespace-nowrap text-slate-500 tabular-nums">
+                {shortSession(s)}
               </th>
             ))}
-            <th className="px-3 py-2 text-right text-xs font-medium text-slate-500">Total</th>
+            <th className="px-3 py-2 text-right text-xs font-medium text-slate-500">Present</th>
           </tr>
         </thead>
         <tbody>
-          {people.map((p) => (
-            <tr key={`${p.name}|${p.email}`}>
-              <td className="sticky left-0 z-10 border-t border-slate-100 bg-white px-3 py-1.5 font-medium whitespace-nowrap">{p.name}</td>
+          {people.map((p, n) => (
+            <tr key={`${p.name}|${p.day}|${n}`}>
+              <td className="sticky left-0 z-10 border-t border-slate-100 bg-white px-3 py-1.5 font-medium whitespace-nowrap">
+                {p.name}
+                {p.day && <span className="ml-2 text-xs font-normal text-slate-400">{p.day.slice(0, 3)}</span>}
+              </td>
               {p.marks.map((m, i) => (
-                <td key={roster.sessions[i]} className="border-t border-slate-100 px-2 py-1.5 text-center">
+                <td key={i} className="border-t border-slate-100 px-2 py-1.5 text-center" title={MARK[m].word}>
                   {m === "P" ? (
-                    <span className="text-emerald-600" aria-label="present">✓</span>
-                  ) : m === "E" ? (
-                    <span className="text-xs text-sky-600" aria-label="excused">E</span>
+                    <span className="font-medium text-emerald-600">P</span>
+                  ) : m === "A" ? (
+                    <span className="font-medium text-rose-600">A</span>
+                  ) : m === "N" ? (
+                    <span className="text-sky-600">N</span>
                   ) : (
-                    <span className="text-slate-300" aria-label="absent">·</span>
+                    <span className="text-slate-300">·</span>
                   )}
                 </td>
               ))}

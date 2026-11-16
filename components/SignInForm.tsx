@@ -4,8 +4,8 @@ import { useEffect, useState } from "react";
 
 type Role = "tutor" | "student";
 type Result =
-  | { status: "ok" | "already"; name: string; role: Role; isNew: boolean; sessions: number; hours: number }
-  | { status: "confirm"; suggestion: string; reason: "similar" | "email-differs" }
+  | { status: "ok" | "already"; name: string; role: Role; isNew: boolean; sessions: number; hours: number; extraHour?: boolean }
+  | { status: "confirm"; suggestion: string; detail: string; row: number; reason: "similar" | "email-differs" }
   | { status: "error"; message: string };
 
 const STORAGE_KEY = "attendance-me";
@@ -40,7 +40,7 @@ export default function SignInForm() {
     }
   }, []);
 
-  async function submit(extra: { name?: string; confirmed?: boolean; forceNew?: boolean } = {}) {
+  async function submit(extra: { name?: string; confirmRow?: number; forceNew?: boolean } = {}) {
     setBusy(true);
     setError("");
     try {
@@ -77,12 +77,18 @@ export default function SignInForm() {
           {done.status === "already" ? "You're already signed in" : "You're signed in"}
         </h2>
         <p className="mt-1 text-slate-600">
-          {done.isNew ? `Welcome, ${done.name}! You've been added to the roster.` : `Thanks, ${done.name}.`}
+          {done.isNew
+            ? `Welcome, ${done.name}! You've been added to the roster.`
+            : done.extraHour
+              ? `Thanks, ${done.name}. That's a second session this week, so you get an extra hour.`
+              : `Thanks, ${done.name}.`}
         </p>
         <div className="mt-5 flex justify-center gap-3 text-sm">
           <div className="rounded-xl bg-slate-50 px-4 py-3">
             <div className="text-2xl font-semibold">{done.sessions}</div>
-            <div className="text-slate-500">{done.sessions === 1 ? "session" : "sessions"} attended</div>
+            <div className="text-slate-500">
+              {done.role === "tutor" ? (done.sessions === 1 ? "week" : "weeks") : done.sessions === 1 ? "session" : "sessions"} attended
+            </div>
           </div>
           {done.role === "tutor" && (
             <div className="rounded-xl bg-indigo-50 px-4 py-3">
@@ -113,11 +119,14 @@ export default function SignInForm() {
             ? `We couldn't find "${name.trim()}" on the list, but there is someone with a similar name:`
             : "Someone with this name is already on the list under a different email:"}
         </p>
-        <p className="mt-4 rounded-xl bg-slate-50 px-4 py-3 text-center text-lg font-medium">{confirm.suggestion}</p>
+        <p className="mt-4 rounded-xl bg-slate-50 px-4 py-3 text-center text-lg font-medium">
+          {confirm.suggestion}
+          <span className="block text-sm font-normal text-slate-500">{confirm.detail}</span>
+        </p>
         <div className="mt-5 grid gap-2">
           <button
             disabled={busy}
-            onClick={() => submit({ name: confirm.suggestion, confirmed: true })}
+            onClick={() => submit({ name: confirm.suggestion, confirmRow: confirm.row })}
             className="rounded-xl bg-indigo-600 px-4 py-3 font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
           >
             Yes, that&apos;s me

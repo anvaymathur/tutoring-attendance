@@ -12,7 +12,7 @@ export async function POST(request: Request) {
       name: person.name,
       email: person.email,
       role: person.role,
-      confirmed: body.confirmed === true,
+      confirmRow: Number.isInteger(body.confirmRow) ? body.confirmRow : undefined,
       forceNew: body.forceNew === true,
       note: "Added by admin",
     });

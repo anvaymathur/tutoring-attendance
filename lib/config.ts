@@ -31,3 +31,20 @@ export function googleConfigured(): boolean {
       process.env.GOOGLE_PRIVATE_KEY,
   );
 }
+
+/** Name of the spreadsheet tab that holds the weekly tutor hour log. */
+export const TUTOR_TAB = process.env.TUTOR_TAB || "Weekly Log";
+
+/** Shift a YYYY-MM-DD date by a number of days. */
+export function addDays(date: string, days: number): string {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+/** Weekday name ("Tuesday") of a YYYY-MM-DD date. */
+export function weekdayOf(date: string): string {
+  return new Intl.DateTimeFormat("en-US", { weekday: "long", timeZone: "UTC" }).format(
+    new Date(`${date}T00:00:00Z`),
+  );
+}
