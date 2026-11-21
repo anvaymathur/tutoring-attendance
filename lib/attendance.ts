@@ -38,8 +38,8 @@ const normName = (s: string) =>
     .replace(/\s+/g, " ")
     .trim();
 const tokenKey = (s: string) => normName(s).split(" ").sort().join(" ");
-/** Same name, ignoring capitals, spacing, hyphens and word order ("Doe Jane"). */
-const sameName = (a: string, b: string) => normName(a) === normName(b) || tokenKey(a) === tokenKey(b);
+/** Same name, ignoring capitals, spacing and hyphens. Word order matters: see similarName. */
+const sameName = (a: string, b: string) => normName(a) === normName(b);
 
 function levenshtein(a: string, b: string): number {
   const prev = Array.from({ length: b.length + 1 }, (_, i) => i);
@@ -55,11 +55,15 @@ function levenshtein(a: string, b: string): number {
   return prev[b.length];
 }
 
-/** A likely typo, or a short form on the roster ("Sam L" for "Sam Lee"). */
+/**
+ * Close enough to ask "Is this you?": a likely typo, a short form on the roster
+ * ("Sam L" for "Sam Lee"), or the same words in another order ("Lee Sam").
+ */
 function similarName(typed: string, listed: string): boolean {
   const a = normName(typed);
   const b = normName(listed);
   if (!a || !b) return false;
+  if (tokenKey(a) === tokenKey(b)) return true;
   if (a.length >= 5 && levenshtein(a, b) <= 2) return true;
   const ta = a.split(" ");
   const tb = b.split(" ");
