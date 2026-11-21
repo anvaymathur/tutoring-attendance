@@ -8,15 +8,27 @@ import { google, SHEETS } from "./google";
 import { APP_TABS, colLetter, GoogleStore, quoteTab } from "./store";
 import { weekLabelFor } from "./weeklylog";
 
-export type SetupTutor = { rawName: string; rawEmail: string; grade: string; oneOnOne: string; day: string };
 export type SetupOptions = {
   /** Monday of the first week, YYYY-MM-DD. */
   firstMonday: string;
-  weeks: number;
+  /** Monday of the last week, YYYY-MM-DD. */
+  lastMonday: string;
   /** Session days, in order, e.g. ["Tuesday", "Thursday"]. */
   days: string[];
-  tutors: SetupTutor[];
 };
+
+export const MAX_WEEKS = 52;
+
+/** Monday of the week containing a YYYY-MM-DD date. */
+export function mondayOf(date: string): string {
+  const dow = (new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7; // Monday = 0
+  return addDays(date, -dow);
+}
+
+/** Number of week columns from the first Monday through the last Monday. */
+export function weekCount(firstMonday: string, lastMonday: string): number {
+  return Math.round((Date.parse(lastMonday) - Date.parse(firstMonday)) / (7 * 86_400_000)) + 1;
+}
 
 type Rgb = { red: number; green: number; blue: number };
 const rgb = (red: number, green: number, blue: number): Rgb => ({ red, green, blue });
@@ -39,14 +51,15 @@ const BLACK = rgb(0, 0, 0);
 const thin = { style: "SOLID", width: 1, color: BLACK };
 const medium = { style: "SOLID_MEDIUM", width: 2, color: BLACK };
 
-const SPARE_ROWS_WITH_TUTORS = 5;
-const SPARE_ROWS_EMPTY = 15;
+/** Blank, formatted rows per day; new tutors fill these before rows are inserted. */
+const SPARE_ROWS = 15;
 
 type Meta = { sheets: { properties: { sheetId: number; title: string; gridProperties: { rowCount: number; columnCount: number } } }[] };
 
-export async function formatSheet(id: string, opts: SetupOptions): Promise<{ copied: number; skipped: number }> {
+export async function formatSheet(id: string, opts: SetupOptions): Promise<{ weeks: number }> {
   const base = `${SHEETS}/${id}`;
-  const weeks = Math.max(1, Math.min(40, Math.floor(opts.weeks)));
+  const weeks = weekCount(opts.firstMonday, opts.lastMonday);
+  if (weeks < 1 || weeks > MAX_WEEKS) throw new Error(`Choose between 1 and ${MAX_WEEKS} weeks.`);
   const days = opts.days.filter(Boolean);
   if (days.length === 0) throw new Error("Choose at least one session day.");
 
@@ -81,7 +94,7 @@ export async function formatSheet(id: string, opts: SetupOptions): Promise<{ cop
   const columns = legend + 2;
 
   // --- Rows ------------------------------------------------------------------------
-  const kept = opts.tutors.filter((t) => days.includes(t.day));
+  // A new term: no tutors yet. They're added from the dashboard or on first sign-in.
   const header = [
     "Hours",
     "Day of the Week and Assigned Tutors",
@@ -92,21 +105,13 @@ export async function formatSheet(id: string, opts: SetupOptions): Promise<{ cop
     "Extra Hours",
   ];
   const rows: (string | number)[][] = [header];
-  const formulas: { row: number; value: string }[] = [];
   const sectionRows: number[] = [];
-  const blocks: { start: number; end: number }[] = []; // tutor + spare rows per section (end exclusive)
+  const blocks: { start: number; end: number }[] = []; // blank tutor rows per section (end exclusive)
   for (const day of days) {
     sectionRows.push(rows.length);
     rows.push([day, "", "", "", "", ...Array.from({ length: weeks }, (_, i) => i + 1)]);
     const start = rows.length;
-    for (const t of kept.filter((k) => k.day === day)) {
-      const r = rows.length;
-      const grade = /^\d+$/.test(t.grade) ? Number(t.grade) : t.grade;
-      rows.push(["", t.rawName, t.rawEmail, grade, t.oneOnOne]);
-      formulas.push({ row: r, value: `=COUNTIF(E${r + 1}:${colLetter(lastWeek)}${r + 1},"P")+N(${colLetter(extra)}${r + 1})` });
-    }
-    const spare = rows.length > start ? SPARE_ROWS_WITH_TUTORS : SPARE_ROWS_EMPTY;
-    for (let i = 0; i < spare; i++) rows.push([]);
+    for (let i = 0; i < SPARE_ROWS; i++) rows.push([]);
     blocks.push({ start, end: rows.length });
   }
   const lastRow = rows.length; // exclusive
@@ -150,13 +155,6 @@ export async function formatSheet(id: string, opts: SetupOptions): Promise<{ cop
       ...legendCells.map((c) => ({ range: `${quoteTab(TUTOR_TAB)}!${colLetter(legend)}${c.row + 1}`, values: [[c.value]] })),
     ],
   });
-  if (formulas.length) {
-    await google("POST", `${base}/values:batchUpdate`, {
-      valueInputOption: "USER_ENTERED",
-      data: formulas.map((f) => ({ range: `${quoteTab(TUTOR_TAB)}!A${f.row + 1}`, values: [[f.value]] })),
-    });
-  }
-
   // --- Formatting -----------------------------------------------------------------
   const range = (r0: number, r1: number, c0: number, c1: number) => ({
     sheetId,
@@ -308,5 +306,5 @@ export async function formatSheet(id: string, opts: SetupOptions): Promise<{ cop
   // The app's own tabs (Students, Sign-in Log, ...), created with their headers.
   await new GoogleStore(id).read(APP_TABS);
 
-  return { copied: kept.length, skipped: opts.tutors.length - kept.length };
+  return { weeks };
 }

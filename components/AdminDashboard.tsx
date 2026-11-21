@@ -139,7 +139,8 @@ export default function AdminDashboard({ orgName }: { orgName: string }) {
           required={needsSheet}
           onClose={() => setShowSheet(false)}
           onConnected={async () => {
-            setShowSheet(false);
+            // Keep the panel open so its confirmation stays visible.
+            setShowSheet(true);
             await load();
           }}
         />
@@ -157,14 +158,32 @@ export default function AdminDashboard({ orgName }: { orgName: string }) {
 
 const DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 
-/** Monday of the current week, as YYYY-MM-DD in local time. */
-function thisMonday(): string {
+const ymd = (d: Date) =>
+  `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
+
+/** Monday of the week containing `date` (YYYY-MM-DD), shifted by `addWeeks`. */
+function mondayOf(date: string, addWeeks = 0): string {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7) + addWeeks * 7);
+  return ymd(d);
+}
+
+/** Today in local time, as YYYY-MM-DD. */
+function todayLocal(): string {
   const d = new Date();
-  d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
-type Setup = { title: string; currentDays: string[]; currentTutorCount: number };
+/** "Sep 28 – Oct 2" for the Monday-to-Friday week starting on `monday`. */
+function weekRange(monday: string): string {
+  const fmt = (s: string) =>
+    new Date(`${s}T00:00:00Z`).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
+  const friday = new Date(`${monday}T00:00:00Z`);
+  friday.setUTCDate(friday.getUTCDate() + 4);
+  return `${fmt(monday)} – ${fmt(ymd(friday))}`;
+}
+
+type Setup = { title: string; currentDays: string[] };
 
 function SheetSettings({
   sheet,
@@ -183,11 +202,16 @@ function SheetSettings({
   const [done, setDone] = useState("");
   const [shareWith, setShareWith] = useState<string | null>(null);
   const [setup, setSetup] = useState<Setup | null>(null);
-  const [firstMonday, setFirstMonday] = useState(thisMonday);
-  const [weeks, setWeeks] = useState(12);
+  const [firstWeek, setFirstWeek] = useState(() => mondayOf(todayLocal()));
+  const [lastWeek, setLastWeek] = useState(() => mondayOf(todayLocal(), 11));
   const [days, setDays] = useState<string[]>(["Tuesday", "Thursday"]);
-  const [copyTutors, setCopyTutors] = useState(true);
   const [copied, setCopied] = useState(false);
+
+  const firstMonday = firstWeek ? mondayOf(firstWeek) : "";
+  const lastMonday = lastWeek ? mondayOf(lastWeek) : "";
+  const weekTotal =
+    firstMonday && lastMonday ? Math.round((Date.parse(lastMonday) - Date.parse(firstMonday)) / (7 * 86_400_000)) + 1 : 0;
+  const weeksValid = weekTotal >= 1 && weekTotal <= 52;
 
   async function connect() {
     setBusy(true);
@@ -204,21 +228,19 @@ function SheetSettings({
     else if (r.status === "needs-setup") {
       setSetup(r);
       if (r.currentDays?.length) setDays(r.currentDays);
-      setCopyTutors(r.currentTutorCount > 0);
     } else setError(r.message || "Couldn't connect to that sheet.");
   }
 
   async function format() {
     setBusy(true);
     setError("");
-    const { data: r } = await post("/api/admin/sheet/setup", { link, firstMonday, weeks, days, copyTutors });
+    const { data: r } = await post("/api/admin/sheet/setup", { link, firstWeek, lastWeek, days });
     setBusy(false);
     if (!r.ok) return setError(r.message || "Couldn't format the sheet.");
     setSetup(null);
     setDone(
-      `“${r.title}” is formatted and connected.` +
-        (r.copied ? ` ${r.copied} tutor${r.copied === 1 ? "" : "s"} copied over.` : "") +
-        (r.skipped ? ` ${r.skipped} skipped because their day wasn't chosen.` : ""),
+      `“${r.title}” is formatted with ${r.weeks} week${r.weeks === 1 ? "" : "s"} and connected. ` +
+        "Add tutors with “+ Add member”, or they'll be added under their day when they first sign in.",
     );
     await onConnected();
   }
@@ -322,32 +344,41 @@ function SheetSettings({
           <p className="text-sm font-semibold">Set up “{setup.title}” as a tutor hour log</p>
           <p className="mt-0.5 text-xs text-slate-500">
             Adds the Weekly Log (day sections, a column per week, P/A/N dropdowns, grade and exec colours, legend), a Past
-            tutors tab and the app&apos;s own tabs. Anything already in other tabs is left alone.
+            tutors tab and the app&apos;s own tabs. It starts with no tutors: add them with “+ Add member”, or they&apos;re
+            added under their day the first time they sign in. Anything already in other tabs is left alone.
           </p>
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
             <label className="text-sm">
-              <span className="mb-1 block font-medium">First week starts (Monday)</span>
+              <span className="mb-1 block font-medium">First week</span>
               <input
                 type="date"
                 required
-                value={firstMonday}
-                onChange={(e) => setFirstMonday(e.target.value)}
+                value={firstWeek}
+                onChange={(e) => setFirstWeek(e.target.value)}
                 className={`${field} w-full`}
               />
+              {firstMonday && <span className="mt-1 block text-xs text-slate-500">Week of {weekRange(firstMonday)}</span>}
             </label>
             <label className="text-sm">
-              <span className="mb-1 block font-medium">Number of weeks</span>
+              <span className="mb-1 block font-medium">Last week</span>
               <input
-                type="number"
-                min={1}
-                max={40}
+                type="date"
                 required
-                value={weeks}
-                onChange={(e) => setWeeks(Number(e.target.value))}
+                min={firstWeek || undefined}
+                value={lastWeek}
+                onChange={(e) => setLastWeek(e.target.value)}
                 className={`${field} w-full`}
               />
+              {lastMonday && <span className="mt-1 block text-xs text-slate-500">Week of {weekRange(lastMonday)}</span>}
             </label>
           </div>
+          <p className={`mt-2 text-sm ${weeksValid ? "text-slate-600" : "text-rose-700"}`} role="status">
+            {weekTotal < 1
+              ? "The last week must be on or after the first week."
+              : weekTotal > 52
+                ? `That's ${weekTotal} weeks; the most is 52.`
+                : `${weekTotal} week column${weekTotal === 1 ? "" : "s"}, one per week. Pick any day in a week; it's counted from that week's Monday.`}
+          </p>
           <fieldset className="mt-3 text-sm">
             <legend className="mb-1 font-medium">Session days</legend>
             <div className="flex flex-wrap gap-2">
@@ -365,14 +396,7 @@ function SheetSettings({
               ))}
             </div>
           </fieldset>
-          {setup.currentTutorCount > 0 && (
-            <label className="mt-3 flex items-center gap-2 text-sm">
-              <input type="checkbox" checked={copyTutors} onChange={(e) => setCopyTutors(e.target.checked)} />
-              Copy the {setup.currentTutorCount} tutors (names, emails, grades, days) from the current sheet, without their
-              attendance
-            </label>
-          )}
-          <button disabled={busy || days.length === 0} className={`${primary} mt-4`}>
+          <button disabled={busy || days.length === 0 || !weeksValid} className={`${primary} mt-4`}>
             {busy ? "Formatting… (about 15 seconds)" : "Format sheet and use it"}
           </button>
         </form>

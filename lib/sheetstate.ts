@@ -22,18 +22,8 @@ export async function sheetState(): Promise<SheetState> {
   };
 }
 
-/** Tutors and day sections of the connected sheet, for carrying over into a new one. */
-export async function currentRoster() {
+/** Day sections of the connected sheet (e.g. ["Tuesday", "Thursday"]), to suggest for a new one. */
+export async function currentDays(): Promise<string[]> {
   const grid = (await getStore().read([TUTOR_TAB]))[TUTOR_TAB];
-  const layout = parseLayout(grid, today());
-  return {
-    days: layout.sections.map((s) => s.day),
-    tutors: layout.tutors.map((t) => ({
-      rawName: t.rawName,
-      rawEmail: t.rawEmail,
-      grade: t.grade,
-      oneOnOne: t.oneOnOne,
-      day: t.day,
-    })),
-  };
+  return parseLayout(grid, today()).sections.map((s) => s.day);
 }

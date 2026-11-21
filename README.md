@@ -34,7 +34,7 @@ The app also keeps four tabs of its own in the same spreadsheet and creates them
 1. The typed email is matched against the Email column, then the name against the tutor column (ignoring capitals, spacing, hyphens and the notes above).
 2. Their cell for the current week is set to `P`. The Hours formula does the rest.
 3. If the name is close but not exact ("Sam Lee" vs "Sam L", or "Lee Sam"), they're asked "Is this you?" rather than being added twice.
-4. If they aren't on the log, they're added at the end of today's day section (in a blank formatted row if there is one, otherwise a new row) (or the first section if today has none) with their name, email, the hours formula and `P` for this week only. Earlier weeks are left blank.
+4. If they aren't on the log, they're added at the end of today's day section (or the first section if today has none), in a blank formatted row if there is one, otherwise a new row, with their name, email, the hours formula and `P` for this week only. Earlier weeks are left blank.
 5. Extra hours are never added automatically. If a tutor who is already present this week signs in on another day, they're told to talk to an exec, and the visit is noted in the Sign-in Log (and today's list on the dashboard) so an exec can add the hour. Signing in twice on one day does nothing.
 6. If the sheet has no column for the current week yet, one is inserted before Extra Hours and the Hours formulas are extended to cover it.
 
@@ -68,8 +68,11 @@ On Vercel this runs early every Saturday morning (06:00 UTC, about 1–2 a.m. To
 1. Create a blank Google Sheet.
 2. **Share** it with the service account's email (shown in Sheet settings, with a Copy button) as an **Editor**.
 3. In the dashboard, open **Sheet settings**, paste the sheet's link and click **Connect**.
-4. The app sees the sheet is blank and offers to set it up. Pick the Monday of the first week, the number of weeks and the session days. Optionally copy the current tutors (names, emails, grades, 1 on 1, days, without attendance).
+4. The app sees the sheet is blank and offers to set it up. Pick the **first week** and **last week** of the term (any day in each week; the app uses that week's Monday) and the session days. There's one column for every week in between, labelled like `Jan 4 - Jan 8`.
 5. Click **Format sheet and use it**. In a few seconds the sheet gets the same layout as the original hour log: day sections with numbered weeks, P/A/N dropdowns, green/yellow/red attendance colours, pink executives (any name ending in `- Exec`), grade shading, the legend, Hours formulas, an Extra Hours column, a Past tutors tab and the app's own tabs. Sign-ins go to it from then on.
+6. The new sheet starts with **no tutors**, since none are confirmed at the start of a term. Add them with **+ Add member**, or they're added under their day the first time they sign in. Each day has 15 blank formatted rows that fill up first.
+
+Tutors can't sign in before the term's first week (they're told when it starts), so testing early doesn't add stray columns. If a session happens after the last week, or in a week left out, a column for that week is added in date order.
 
 The Hours column uses `=COUNTIF(…,"P")+N(extra)` rather than the `SUMOFHOURS` named function, because Google doesn't let apps create named functions. It gives the same result. A sheet that already has a `Weekly Log` with content is never reformatted.
 
@@ -120,7 +123,7 @@ python scripts/import_xlsx.py "path/to/TUTORS hour log.xlsx"
 
 ## Notes
 
-- Week labels have no year, so each one is read as the date closest to today.
+- Week labels have no year. Columns are read left to right in date order (so "Dec 14 - Dec 18" then "Jan 4 - Jan 8" crosses into the next year), and the whole term is placed in the year that puts it on, or closest to, today.
 - If two columns cover the same week, sign-ins go to the first one.
 - Google limits writes to about 60 per minute per service account. The app retries automatically, so a large rush signs in slightly slower rather than failing.
 - The daily code keeps people from signing in from home. Anyone in the room can still type someone else's name, so the Sign-in Log is there for spot checks.

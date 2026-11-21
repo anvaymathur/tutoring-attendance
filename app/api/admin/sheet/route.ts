@@ -1,7 +1,7 @@
 import { isAdmin } from "@/lib/auth";
 import { googleConfigured, TUTOR_TAB } from "@/lib/config";
 import { driveApiHelp, inspectSheet, parseSheetInput, setActiveSheet } from "@/lib/sheetconfig";
-import { currentRoster } from "@/lib/sheetstate";
+import { currentDays } from "@/lib/sheetstate";
 import { NoSheetError } from "@/lib/store";
 
 /**
@@ -26,16 +26,12 @@ export async function POST(request: Request) {
     if (info.access === "none")
       return Response.json({ status: "no-access", serviceEmail: process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL });
     if (!info.hasTutorLog) {
-      const roster = await currentRoster().catch((err) => {
-        if (err instanceof NoSheetError) return { days: [] as string[], tutors: [] };
+      // Suggest the same session days as the sheet in use now.
+      const days = await currentDays().catch((err) => {
+        if (err instanceof NoSheetError) return [] as string[];
         throw err;
       });
-      return Response.json({
-        status: "needs-setup",
-        title: info.title,
-        currentDays: roster.days,
-        currentTutorCount: roster.tutors.length,
-      });
+      return Response.json({ status: "needs-setup", title: info.title, currentDays: days });
     }
     await setActiveSheet(id);
     return Response.json({ status: "connected", title: info.title });

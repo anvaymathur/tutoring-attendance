@@ -24,8 +24,8 @@ export interface Store {
   writeCells(tab: string, cells: CellWrite[]): Promise<void>;
   /** Append a row after the last row of the tab; returns its 0-based row index. */
   appendRow(tab: string, values: string[]): Promise<number>;
-  /** Insert one empty row so that it becomes row `index` (0-based). */
-  insertRow(tab: string, index: number): Promise<void>;
+  /** Insert one empty row so that it becomes row `index` (0-based), styled like the row above (or below). */
+  insertRow(tab: string, index: number, likeRowAbove?: boolean): Promise<void>;
   /** Insert one empty column so that it becomes column `index` (0-based). */
   insertColumn(tab: string, index: number): Promise<void>;
 }
@@ -238,7 +238,7 @@ export class GoogleStore implements Store {
     return Number(m[1]) - 1;
   }
 
-  private async insert(tab: string, dimension: "ROWS" | "COLUMNS", index: number) {
+  private async insert(tab: string, dimension: "ROWS" | "COLUMNS", index: number, fromBefore = true) {
     const base = await this.base();
     const sheet = await this.sheet(base, tab);
     await google("POST", `${base}:batchUpdate`, {
@@ -247,15 +247,15 @@ export class GoogleStore implements Store {
           insertDimension: {
             range: { sheetId: sheet.sheetId, dimension, startIndex: index, endIndex: index + 1 },
             // Copy formatting and dropdowns from the neighbouring row/column.
-            inheritFromBefore: index > 0,
+            inheritFromBefore: index > 0 && fromBefore,
           },
         },
       ],
     });
   }
 
-  insertRow(tab: string, index: number) {
-    return this.insert(tab, "ROWS", index);
+  insertRow(tab: string, index: number, likeRowAbove = true) {
+    return this.insert(tab, "ROWS", index, likeRowAbove);
   }
 
   insertColumn(tab: string, index: number) {

@@ -187,12 +187,22 @@ async function usesNamedFunction(): Promise<boolean> {
   return formulas.some((r) => r.some((c) => /SUMOFHOURS/i.test(c)));
 }
 
-/** Add a column for the week containing `date`, just before "Extra Hours". */
+/**
+ * Add a column for the week containing `date`: in date order among the week
+ * columns (a week skipped when the sheet was set up), otherwise just before "Extra Hours".
+ */
 async function addWeekColumn(layout: Layout, grid: Grid, date: string): Promise<void> {
   const store = getStore();
   const lastWeek = layout.weeks.length ? Math.max(...layout.weeks.map((w) => w.col)) : -1;
   const headerLength = (grid[0] ?? []).length;
-  const at = layout.cols.extra >= 0 ? layout.cols.extra : lastWeek >= 0 ? lastWeek + 1 : headerLength;
+  const later = layout.weeks.filter((w) => w.start > date).sort((a, b) => a.col - b.col)[0];
+  const at = later
+    ? later.col
+    : layout.cols.extra >= 0
+      ? layout.cols.extra
+      : lastWeek >= 0
+        ? lastWeek + 1
+        : headerLength;
   if (at < headerLength) await store.insertColumn(TUTOR_TAB, at);
 
   const writes: CellWrite[] = [{ row: 0, col: at, value: weekLabelFor(date) }];
@@ -234,12 +244,14 @@ async function addTutorRow(
   const named = await usesNamedFunction();
   const row = section.lastRow + 1;
   const next = layout.sections.find((s) => s.row > section.row);
+  // Rows past the end of the data come back missing from the sheet: those are blank too.
   const free =
-    row < (next ? next.row : grid.length) &&
+    (!next || row < next.row) &&
     !cell(grid[row], layout.cols.name) &&
     !cell(grid[row], layout.cols.hours) &&
     !cell(grid[row], layout.cols.email);
-  if (!free) await store.insertRow(TUTOR_TAB, row);
+  // A new row copies the formatting of the row above, unless that's the grey day row.
+  if (!free) await store.insertRow(TUTOR_TAB, row, section.lastRow !== section.row);
   const writes: CellWrite[] = [{ row, col: layout.cols.name, value: member.name }];
   if (member.email) writes.push({ row, col: layout.cols.email, value: member.email });
   if (member.grade && layout.cols.grade >= 0)
@@ -295,6 +307,10 @@ async function tutorSignIn(input: SignInInput, grids: Record<string, Grid>): Pro
   // --- Find (or add) this week's column -----------------------------------
   let wi = weekIndexFor(layout, date);
   if (wi === -1) {
+    // Before the term's first week (e.g. a sheet set up ahead of time): don't add columns.
+    const first = [...layout.weeks].sort((a, b) => a.start.localeCompare(b.start))[0];
+    if (first && date < first.start)
+      return { status: "error", message: `Tutor sign-in for this term starts the week of ${first.label}.` };
     await addWeekColumn(layout, grid, date);
     grid = (await store.read([TUTOR_TAB]))[TUTOR_TAB];
     layout = parseLayout(grid, date);

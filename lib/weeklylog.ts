@@ -57,25 +57,52 @@ export function cleanName(raw: string): string {
 }
 
 /** Week labels carry no year, so pick the year that lands closest to today. */
-function parseWeek(label: string, col: number, today: string): Week | null {
+const shiftYear = (date: string, years: number) => `${Number(date.slice(0, 4)) + years}${date.slice(4)}`;
+
+/** Parse "Nov 9 - Nov 13" as falling in `year` (adjusted afterwards; labels carry no year). */
+function parseWeek(label: string, col: number, year: number): Week | null {
   const m = WEEK_RE.exec(label.trim());
   if (!m) return null;
   const m1 = MONTHS.indexOf(m[1].slice(0, 3).toLowerCase());
   const m2 = m[3] ? MONTHS.indexOf(m[3].slice(0, 3).toLowerCase()) : m1;
   if (m1 < 0 || m2 < 0) return null;
-  const thisYear = Number(today.slice(0, 4));
-  const now = Date.parse(today);
-  let best = thisYear;
-  for (const y of [thisYear - 1, thisYear, thisYear + 1]) {
-    if (Math.abs(Date.parse(iso(y, m1, Number(m[2]))) - now) < Math.abs(Date.parse(iso(best, m1, Number(m[2]))) - now))
-      best = y;
-  }
   return {
     col,
     label: label.trim(),
-    start: iso(best, m1, Number(m[2])),
-    end: iso(m2 < m1 ? best + 1 : best, m2, Number(m[4])),
+    start: iso(year, m1, Number(m[2])),
+    end: iso(m2 < m1 ? year + 1 : year, m2, Number(m[4])),
   };
+}
+
+/**
+ * Give the week columns real years. Columns run left to right in date order, so
+ * a column that would fall well before the one on its left is in the next year
+ * ("Dec 14 - Dec 18" then "Jan 4 - Jan 8"). The whole run is then placed in the
+ * year that puts it on, or closest to, today.
+ */
+function placeWeeks(weeks: Week[], today: string): Week[] {
+  const shift = (w: Week, years: number): Week => ({
+    ...w,
+    start: shiftYear(w.start, years),
+    end: shiftYear(w.end, years),
+  });
+  const out: Week[] = [];
+  for (const w of weeks) {
+    let placed = w;
+    const prev = out[out.length - 1];
+    if (prev) while (placed.start < addDays(prev.start, -60)) placed = shift(placed, 1);
+    out.push(placed);
+  }
+  if (out.length === 0) return out;
+  const distance = (k: number) => {
+    const first = shiftYear(out[0].start, k);
+    const last = shiftYear(out[out.length - 1].end, k);
+    if (today < first) return Date.parse(first) - Date.parse(today);
+    if (today > last) return Date.parse(today) - Date.parse(last);
+    return 0;
+  };
+  const best = [0, 1, -1, 2, -2].reduce((a, k) => (distance(k) < distance(a) ? k : a), 0);
+  return best === 0 ? out : out.map((w) => shift(w, best));
 }
 
 export function parseLayout(grid: Grid, today: string): Layout {
@@ -92,7 +119,11 @@ export function parseLayout(grid: Grid, today: string): Layout {
     oneOnOne: find(/1\s*on\s*1|one\s*on\s*one/i, -1),
     extra: find(/extra/i, -1),
   };
-  const weeks = header.map((h, i) => parseWeek(h, i, today)).filter((w): w is Week => w !== null);
+  const year = Number(today.slice(0, 4));
+  const weeks = placeWeeks(
+    header.map((h, i) => parseWeek(h, i, year)).filter((w): w is Week => w !== null),
+    today,
+  );
 
   const sections: Section[] = [];
   const tutors: TutorRow[] = [];
