@@ -24,12 +24,9 @@ export function timestamp(): string {
   return `${today()} ${time}`;
 }
 
+/** Service account credentials are set. The sheet itself is chosen in the dashboard (or GOOGLE_SHEET_ID). */
 export function googleConfigured(): boolean {
-  return Boolean(
-    process.env.GOOGLE_SHEET_ID &&
-      process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL &&
-      process.env.GOOGLE_PRIVATE_KEY,
-  );
+  return Boolean(process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL && process.env.GOOGLE_PRIVATE_KEY);
 }
 
 /** Name of the spreadsheet tab that holds the weekly tutor hour log. */

@@ -20,9 +20,13 @@ export type TutorRow = {
   day: string;
   /** Name with notes like "- Exec" or "(first 2 weeks)" removed. */
   name: string;
+  /** The name cell exactly as written, e.g. "Jane Doe - Exec". */
+  rawName: string;
   /** Other spellings to match against (e.g. the name shown in the email column). */
   aliases: string[];
   email: string;
+  /** The email cell exactly as written (may be a contact name instead of an address). */
+  rawEmail: string;
   grade: string;
   oneOnOne: string;
   extra: number;
@@ -112,6 +116,8 @@ export function parseLayout(grid: Grid, today: string): Layout {
       row: r,
       day: section.day,
       name,
+      rawName,
+      rawEmail: emailCell,
       aliases: contactName && contactName.toLowerCase() !== name.toLowerCase() ? [name, contactName] : [name],
       email: isEmail ? emailCell.toLowerCase() : "",
       grade: at(row, cols.grade).replace(/\.0$/, ""),

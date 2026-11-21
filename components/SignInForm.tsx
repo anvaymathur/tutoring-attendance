@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 
 type Role = "tutor" | "student";
 type Result =
-  | { status: "ok" | "already"; name: string; role: Role; isNew: boolean; sessions: number; hours: number; extraHour?: boolean }
+  | { status: "ok" | "already"; name: string; role: Role; isNew: boolean; sessions: number; hours: number; secondDay?: boolean }
   | { status: "confirm"; suggestion: string; detail: string; row: number; reason: "similar" | "email-differs" }
   | { status: "error"; message: string };
 
@@ -74,15 +74,21 @@ export default function SignInForm() {
           ✓
         </div>
         <h2 className="mt-4 text-xl font-semibold">
-          {done.status === "already" ? "You're already signed in" : "You're signed in"}
+          {done.secondDay
+            ? "You're already marked present this week"
+            : done.status === "already"
+              ? "You're already signed in"
+              : "You're signed in"}
         </h2>
         <p className="mt-1 text-slate-600">
-          {done.isNew
-            ? `Welcome, ${done.name}! You've been added to the roster.`
-            : done.extraHour
-              ? `Thanks, ${done.name}. That's a second session this week, so you get an extra hour.`
-              : `Thanks, ${done.name}.`}
+          {done.isNew ? `Welcome, ${done.name}! You've been added to the roster.` : `Thanks, ${done.name}.`}
         </p>
+        {done.secondDay && (
+          <p className="mt-4 rounded-xl bg-amber-50 px-4 py-3 text-left text-sm text-amber-900">
+            Tutoring an extra session this week? <span className="font-semibold">Talk to an exec</span> so they can add
+            an extra hour for you. Your visit today has been noted for them.
+          </p>
+        )}
         <div className="mt-5 flex justify-center gap-3 text-sm">
           <div className="rounded-xl bg-slate-50 px-4 py-3">
             <div className="text-2xl font-semibold">{done.sessions}</div>

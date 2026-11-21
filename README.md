@@ -6,6 +6,8 @@ Self-service attendance for a tutoring program. Tutors and students open the web
 
 **The Google Sheet is the database.** There is no separate database server: every sign-in reads and writes the spreadsheet directly, so the sheet and the dashboard can never disagree, and you can keep editing the sheet by hand.
 
+Which sheet is used is chosen on the dashboard under **Sheet settings** by pasting its link. The app remembers the choice on the spreadsheet itself (as a private Drive property only the app can see), so there's nothing else to store. `GOOGLE_SHEET_ID` is only a fallback for when no sheet has been chosen there.
+
 When the Google settings are missing (for example when you run the app on your own computer to try it out), the app saves to a file, `.data/sheets.json`, in the project folder instead. That file stays on that computer and is never uploaded to GitHub.
 
 ## The spreadsheet format
@@ -29,11 +31,11 @@ The app also keeps four tabs of its own in the same spreadsheet and creates them
 
 **Tutors**
 
-1. The typed email is matched against the Email column, then the name against the tutor column (ignoring capitals, word order, hyphens and the notes above).
+1. The typed email is matched against the Email column, then the name against the tutor column (ignoring capitals, spacing, hyphens and the notes above).
 2. Their cell for the current week is set to `P`. The Hours formula does the rest.
-3. If the name is close but not exact ("Sam Lee" vs "Sam L"), they're asked "Is this you?" rather than being added twice.
-4. If they aren't on the log, a row is inserted at the end of today's day section (or the first section if today has none) with their name, email, the hours formula and `P` for this week only. Earlier weeks are left blank.
-5. A second sign-in on a different day in the same week adds 1 to **Extra Hours**. Signing in twice on one day does nothing.
+3. If the name is close but not exact ("Sam Lee" vs "Sam L", or "Lee Sam"), they're asked "Is this you?" rather than being added twice.
+4. If they aren't on the log, they're added at the end of today's day section (in a blank formatted row if there is one, otherwise a new row) (or the first section if today has none) with their name, email, the hours formula and `P` for this week only. Earlier weeks are left blank.
+5. Extra hours are never added automatically. If a tutor who is already present this week signs in on another day, they're told to talk to an exec, and the visit is noted in the Sign-in Log (and today's list on the dashboard) so an exec can add the hour. Signing in twice on one day does nothing.
 6. If the sheet has no column for the current week yet, one is inserted before Extra Hours and the Hours formulas are extended to cover it.
 
 **Students** are matched the same way in the `Students` tab and marked `Present` under today's date.
@@ -56,17 +58,29 @@ On Vercel this runs early every Saturday morning (06:00 UTC, about 1–2 a.m. To
 - **Mark someone present by hand** — for anyone without a phone.
 - **Add member** — adds a tutor (day, grade, 1 on 1) or student to the spreadsheet without marking attendance.
 - **Tutors** — hours, attendance rate, last week attended and a status, filterable by day. *Not showing up* means absent without notice for the last two or more weeks, or for more than 40% of their weeks; *Inconsistent* means more than 20%. Notified absences (`N`) don't count against anyone.
-- **Students** and a spreadsheet-style **Attendance sheet** view.
+- **Students** list.
+- **Attendance sheet** — the log as a grid you can edit. Click any cell to set `P`, `A`, `N`, `.`, `N/A` or clear it (students: Present / Excused), and type in **Extra hours** to credit extra sessions. Every change is written straight to the Google Sheet.
+- **Sheet settings** — switch to a different Google Sheet by pasting its link, or set up a new one (see below).
 - **Download CSV** for tutors or students.
+
+## Starting a new sheet (e.g. next semester)
+
+1. Create a blank Google Sheet.
+2. **Share** it with the service account's email (shown in Sheet settings, with a Copy button) as an **Editor**.
+3. In the dashboard, open **Sheet settings**, paste the sheet's link and click **Connect**.
+4. The app sees the sheet is blank and offers to set it up. Pick the Monday of the first week, the number of weeks and the session days. Optionally copy the current tutors (names, emails, grades, 1 on 1, days, without attendance).
+5. Click **Format sheet and use it**. In a few seconds the sheet gets the same layout as the original hour log: day sections with numbered weeks, P/A/N dropdowns, green/yellow/red attendance colours, pink executives (any name ending in `- Exec`), grade shading, the legend, Hours formulas, an Extra Hours column, a Past tutors tab and the app's own tabs. Sign-ins go to it from then on.
+
+The Hours column uses `=COUNTIF(…,"P")+N(extra)` rather than the `SUMOFHOURS` named function, because Google doesn't let apps create named functions. It gives the same result. A sheet that already has a `Weekly Log` with content is never reformatted.
 
 ## Setup
 
 ### 1. Google Sheets access
 
-1. In [Google Cloud Console](https://console.cloud.google.com/), create a project and enable the **Google Sheets API**.
+1. In [Google Cloud Console](https://console.cloud.google.com/), create a project and enable the **Google Sheets API** and the **Google Drive API** (Drive is used to remember which sheet is connected).
 2. Go to **IAM & Admin → Service Accounts**, create a service account, then **Keys → Add key → JSON**. A JSON file downloads.
 3. Open your tutor hour log in Google Sheets and **Share** it with the service account's email address (`...@...iam.gserviceaccount.com`) as an **Editor**.
-4. Copy the sheet ID from its URL: `docs.google.com/spreadsheets/d/<THIS PART>/edit`.
+4. After deploying, connect the sheet from the dashboard (**Sheet settings** → paste link). Alternatively set `GOOGLE_SHEET_ID` to the ID in its URL: `docs.google.com/spreadsheets/d/<THIS PART>/edit`.
 
 ### 2. Environment variables
 
@@ -75,7 +89,7 @@ Copy `.env.example` to `.env.local` and fill it in:
 | Variable | Notes |
 | --- | --- |
 | `ADMIN_PASSWORD` | Password for `/admin`. |
-| `GOOGLE_SHEET_ID` | From step 4 above. |
+| `GOOGLE_SHEET_ID` | Optional. Sheet to use until one is connected from the dashboard. |
 | `GOOGLE_SERVICE_ACCOUNT_EMAIL` | `client_email` in the JSON key file. |
 | `GOOGLE_PRIVATE_KEY` | `private_key` in the JSON key file, in quotes, keeping the `\n` sequences. |
 | `CRON_SECRET` | Random string. Lets Vercel run the weekly job. |

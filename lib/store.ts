@@ -7,11 +7,13 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { JWT } from "google-auth-library";
 import { googleConfigured, TUTOR_TAB } from "./config";
+import { google, SHEETS } from "./google";
+import { getActiveSheetId } from "./sheetconfig";
 
 export type Grid = string[][];
-export type CellWrite = { row: number; col: number; value: string; formula?: boolean };
+/** Numbers are stored as numbers, so sheet formulas and rules can use them. */
+export type CellWrite = { row: number; col: number; value: string | number; formula?: boolean };
 
 export interface Store {
   /** Read several tabs in one round trip. Missing tabs are created with their headers. */
@@ -28,6 +30,13 @@ export interface Store {
   insertColumn(tab: string, index: number): Promise<void>;
 }
 
+/** Thrown when Google is set up but no spreadsheet has been chosen yet. */
+export class NoSheetError extends Error {
+  constructor() {
+    super("No Google Sheet is connected yet.");
+  }
+}
+
 /** Tabs the app creates for itself, with the rows they start with. */
 export const TAB_TEMPLATES: Record<string, Grid> = {
   // Only used when the spreadsheet has no tutor log yet; normally this is your own tab.
@@ -41,6 +50,9 @@ export const TAB_TEMPLATES: Record<string, Grid> = {
   Codes: [["Date", "Code", "Created"]],
   "Closed Weeks": [["Week", "Closed At", "Marked Absent"]],
 };
+
+/** The app's own tabs (everything except the tutor log). */
+export const APP_TABS = Object.keys(TAB_TEMPLATES).filter((t) => t !== TUTOR_TAB);
 
 const template = (tab: string): Grid => (TAB_TEMPLATES[tab] ?? [[]]).map((r) => [...r]);
 
@@ -56,6 +68,8 @@ export function colLetter(index: number): string {
   return s;
 }
 
+export const quoteTab = (tab: string) => `'${tab.replace(/'/g, "''")}'`;
+
 // ---------------------------------------------------------------------------
 // Google Sheets
 // ---------------------------------------------------------------------------
@@ -70,90 +84,94 @@ type SheetMeta = {
   }[];
 };
 
-class GoogleStore implements Store {
-  private client: JWT;
-  private base: string;
-  private ensured: Promise<void> | null = null;
+/** Header style for the app's own tabs: bold on grey, frozen. */
+export function appTabHeaderRequests(sheetId: number, columns: number) {
+  return [
+    {
+      repeatCell: {
+        range: { sheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: columns },
+        cell: {
+          userEnteredFormat: {
+            backgroundColor: { red: 0.937, green: 0.937, blue: 0.937 },
+            textFormat: { bold: true },
+          },
+        },
+        fields: "userEnteredFormat(backgroundColor,textFormat.bold)",
+      },
+    },
+    {
+      updateSheetProperties: {
+        properties: { sheetId, gridProperties: { frozenRowCount: 1 } },
+        fields: "gridProperties.frozenRowCount",
+      },
+    },
+  ];
+}
 
-  constructor() {
-    this.client = new JWT({
-      email: process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL,
-      key: (process.env.GOOGLE_PRIVATE_KEY || "").replace(/\\n/g, "\n"),
-      scopes: ["https://www.googleapis.com/auth/spreadsheets"],
-    });
-    this.base = `https://sheets.googleapis.com/v4/spreadsheets/${process.env.GOOGLE_SHEET_ID}`;
-  }
+export class GoogleStore implements Store {
+  private ensured = new Map<string, Promise<void>>();
 
-  private async req<T>(method: string, url: string, data?: unknown): Promise<T> {
-    let lastErr: unknown;
-    for (let attempt = 0; attempt < 4; attempt++) {
-      try {
-        const res = await this.client.request<T>({ method, url, data });
-        return res.data;
-      } catch (err) {
-        lastErr = err;
-        const status =
-          (err as { response?: { status?: number } }).response?.status ??
-          (err as { status?: number }).status;
-        // Retry rate limits and transient server errors with backoff.
-        if (status === 429 || (status !== undefined && status >= 500)) {
-          await new Promise((r) => setTimeout(r, 600 * 2 ** attempt + Math.random() * 300));
-          continue;
-        }
-        throw err;
-      }
-    }
-    throw lastErr;
-  }
+  /** With no `fixedId`, uses whichever spreadsheet is currently connected. */
+  constructor(private fixedId?: string) {}
 
-  private quoted(tab: string): string {
-    return `'${tab.replace(/'/g, "''")}'`;
+  private async base(): Promise<string> {
+    const id = this.fixedId ?? (await getActiveSheetId());
+    if (!id) throw new NoSheetError();
+    await this.ensureTabs(id);
+    return `${SHEETS}/${id}`;
   }
 
   private range(tab: string, a1?: string): string {
-    return encodeURIComponent(a1 ? `${this.quoted(tab)}!${a1}` : this.quoted(tab));
+    return encodeURIComponent(a1 ? `${quoteTab(tab)}!${a1}` : quoteTab(tab));
   }
 
-  private meta() {
-    return this.req<SheetMeta>("GET", `${this.base}?fields=sheets.properties(title,sheetId,gridProperties)`);
+  private meta(base: string) {
+    return google<SheetMeta>("GET", `${base}?fields=sheets.properties(title,sheetId,gridProperties)`);
   }
 
-  private async sheet(tab: string) {
-    const found = (await this.meta()).sheets.find((s) => s.properties.title === tab);
+  private async sheet(base: string, tab: string) {
+    const found = (await this.meta(base)).sheets.find((s) => s.properties.title === tab);
     if (!found) throw new Error(`Spreadsheet has no tab named "${tab}"`);
     return found.properties;
   }
 
-  /** Create any missing tabs with their starting rows (once per server instance). */
-  private ensureTabs(): Promise<void> {
-    if (!this.ensured) {
-      this.ensured = (async () => {
-        const meta = await this.meta();
+  /** Create any missing tabs with their starting rows (once per spreadsheet per server instance). */
+  private ensureTabs(id: string): Promise<void> {
+    let pending = this.ensured.get(id);
+    if (!pending) {
+      const base = `${SHEETS}/${id}`;
+      pending = (async () => {
+        const meta = await this.meta(base);
         const existing = new Set(meta.sheets.map((s) => s.properties.title));
         const missing = Object.keys(TAB_TEMPLATES).filter((t) => !existing.has(t));
         if (missing.length === 0) return;
-        await this.req("POST", `${this.base}:batchUpdate`, {
-          requests: missing.map((title) => ({ addSheet: { properties: { title } } })),
-        });
-        await this.req("POST", `${this.base}/values:batchUpdate`, {
+        const added = await google<{ replies: { addSheet: { properties: { sheetId: number; title: string } } }[] }>(
+          "POST",
+          `${base}:batchUpdate`,
+          { requests: missing.map((title) => ({ addSheet: { properties: { title } } })) },
+        );
+        await google("POST", `${base}/values:batchUpdate`, {
           valueInputOption: "RAW",
-          data: missing.map((title) => ({ range: `${this.quoted(title)}!A1`, values: template(title) })),
+          data: missing.map((title) => ({ range: `${quoteTab(title)}!A1`, values: template(title) })),
         });
+        const styling = added.replies
+          .map((r) => r.addSheet.properties)
+          .filter((p) => p.title !== TUTOR_TAB)
+          .flatMap((p) => appTabHeaderRequests(p.sheetId, TAB_TEMPLATES[p.title][0].length));
+        if (styling.length) await google("POST", `${base}:batchUpdate`, { requests: styling });
       })().catch((err) => {
-        this.ensured = null;
+        this.ensured.delete(id);
         throw err;
       });
+      this.ensured.set(id, pending);
     }
-    return this.ensured;
+    return pending;
   }
 
   async read(tabs: string[]): Promise<Record<string, Grid>> {
-    await this.ensureTabs();
+    const base = await this.base();
     const qs = tabs.map((t) => `ranges=${this.range(t)}`).join("&");
-    const data = await this.req<{ valueRanges: { values?: Grid }[] }>(
-      "GET",
-      `${this.base}/values:batchGet?${qs}`,
-    );
+    const data = await google<{ valueRanges: { values?: Grid }[] }>("GET", `${base}/values:batchGet?${qs}`);
     const out: Record<string, Grid> = {};
     const blank: string[] = [];
     tabs.forEach((t, i) => {
@@ -163,60 +181,55 @@ class GoogleStore implements Store {
     });
     // A tab that exists but is completely empty still needs its starting rows.
     if (blank.length > 0) {
-      await this.req("POST", `${this.base}/values:batchUpdate`, {
+      await google("POST", `${base}/values:batchUpdate`, {
         valueInputOption: "RAW",
-        data: blank.map((t) => ({ range: `${this.quoted(t)}!A1`, values: template(t) })),
+        data: blank.map((t) => ({ range: `${quoteTab(t)}!A1`, values: template(t) })),
       });
     }
     return out;
   }
 
   async readFormulas(tab: string): Promise<Grid> {
-    await this.ensureTabs();
-    const data = await this.req<{ values?: Grid }>(
+    const base = await this.base();
+    const data = await google<{ values?: Grid }>(
       "GET",
-      `${this.base}/values/${this.range(tab)}?valueRenderOption=FORMULA`,
+      `${base}/values/${this.range(tab)}?valueRenderOption=FORMULA`,
     );
     return (data.values || []).map((r) => r.map((c) => String(c)));
   }
 
   /** New sheets have a fixed grid; grow it before writing past the last column. */
-  private async ensureColumns(tab: string, needed: number) {
-    const sheet = await this.sheet(tab);
+  private async ensureColumns(base: string, tab: string, needed: number) {
+    const sheet = await this.sheet(base, tab);
     const have = sheet.gridProperties.columnCount;
     if (have >= needed) return;
-    await this.req("POST", `${this.base}:batchUpdate`, {
-      requests: [
-        { appendDimension: { sheetId: sheet.sheetId, dimension: "COLUMNS", length: needed - have + 20 } },
-      ],
+    await google("POST", `${base}:batchUpdate`, {
+      requests: [{ appendDimension: { sheetId: sheet.sheetId, dimension: "COLUMNS", length: needed - have + 20 } }],
     });
   }
 
   async writeCells(tab: string, cells: CellWrite[]): Promise<void> {
     if (cells.length === 0) return;
-    await this.ensureTabs();
+    const base = await this.base();
     const maxCol = Math.max(...cells.map((c) => c.col));
-    if (maxCol >= 26) await this.ensureColumns(tab, maxCol + 1);
+    if (maxCol >= 26) await this.ensureColumns(base, tab, maxCol + 1);
     for (const formula of [false, true]) {
       const group = cells.filter((c) => Boolean(c.formula) === formula);
       if (group.length === 0) continue;
-      await this.req("POST", `${this.base}/values:batchUpdate`, {
+      await google("POST", `${base}/values:batchUpdate`, {
         // RAW keeps text like 2026-11-15 exactly as written; formulas need USER_ENTERED.
         valueInputOption: formula ? "USER_ENTERED" : "RAW",
-        data: group.map((c) => ({
-          range: `${this.quoted(tab)}!${colLetter(c.col)}${c.row + 1}`,
-          values: [[c.value]],
-        })),
+        data: group.map((c) => ({ range: `${quoteTab(tab)}!${colLetter(c.col)}${c.row + 1}`, values: [[c.value]] })),
       });
     }
   }
 
   async appendRow(tab: string, values: string[]): Promise<number> {
-    await this.ensureTabs();
-    if (values.length > 26) await this.ensureColumns(tab, values.length);
-    const data = await this.req<{ updates: { updatedRange: string } }>(
+    const base = await this.base();
+    if (values.length > 26) await this.ensureColumns(base, tab, values.length);
+    const data = await google<{ updates: { updatedRange: string } }>(
       "POST",
-      `${this.base}/values/${this.range(tab, "A1")}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`,
+      `${base}/values/${this.range(tab, "A1")}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`,
       { values: [values] },
     );
     // updatedRange looks like 'Students'!A7:F7
@@ -226,9 +239,9 @@ class GoogleStore implements Store {
   }
 
   private async insert(tab: string, dimension: "ROWS" | "COLUMNS", index: number) {
-    await this.ensureTabs();
-    const sheet = await this.sheet(tab);
-    await this.req("POST", `${this.base}:batchUpdate`, {
+    const base = await this.base();
+    const sheet = await this.sheet(base, tab);
+    await google("POST", `${base}:batchUpdate`, {
       requests: [
         {
           insertDimension: {
@@ -291,7 +304,7 @@ class LocalStore implements Store {
       while (grid.length <= c.row) grid.push([]);
       const row = grid[c.row];
       while (row.length <= c.col) row.push("");
-      row[c.col] = c.value;
+      row[c.col] = String(c.value);
     }
     this.save(all);
   }

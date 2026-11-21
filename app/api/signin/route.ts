@@ -1,4 +1,5 @@
 import { signInWithCode, validatePerson } from "@/lib/attendance";
+import { NoSheetError } from "@/lib/store";
 
 export async function POST(request: Request) {
   const body = await request.json().catch(() => ({}));
@@ -15,6 +16,11 @@ export async function POST(request: Request) {
     });
     return Response.json(result, { status: result.status === "error" ? 400 : 200 });
   } catch (err) {
+    if (err instanceof NoSheetError)
+      return Response.json(
+        { status: "error", message: "Sign-in isn't set up yet. Ask your coordinator to connect the attendance sheet." },
+        { status: 503 },
+      );
     console.error("sign-in failed", err);
     return Response.json(
       { status: "error", message: "Couldn't reach the attendance sheet. Please try again in a moment." },

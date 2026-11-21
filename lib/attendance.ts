@@ -133,7 +133,8 @@ export type SignInResult =
       isNew: boolean;
       sessions: number;
       hours: number;
-      extraHour?: boolean;
+      /** Already present this week and signed in on another day: see an exec about an extra hour. */
+      secondDay?: boolean;
     }
   | { status: "confirm"; suggestion: string; detail: string; row: number; reason: "similar" | "email-differs" }
   | { status: "error"; message: string };
@@ -214,9 +215,16 @@ async function addWeekColumn(layout: Layout, grid: Grid, date: string): Promise<
   );
 }
 
-/** Insert a tutor at the end of a day's section. Returns the new row index. */
+/** Numbers like grades are stored as numbers so the sheet's colour rules (=D6=11) match. */
+const asNumber = (v: string): string | number => (/^\d+(\.\d+)?$/.test(v.trim()) ? Number(v) : v);
+
+/**
+ * Put a tutor at the end of a day's section. Uses a blank, already formatted row
+ * there if one is free; otherwise inserts a row. Returns the row index.
+ */
 async function addTutorRow(
   layout: Layout,
+  grid: Grid,
   member: { name: string; email: string; day: string; grade?: string; oneOnOne?: string },
   presentCol: number,
 ): Promise<number> {
@@ -225,10 +233,17 @@ async function addTutorRow(
   if (!section) throw new Error(`"${TUTOR_TAB}" has no day sections (e.g. a row that says Tuesday).`);
   const named = await usesNamedFunction();
   const row = section.lastRow + 1;
-  await store.insertRow(TUTOR_TAB, row);
+  const next = layout.sections.find((s) => s.row > section.row);
+  const free =
+    row < (next ? next.row : grid.length) &&
+    !cell(grid[row], layout.cols.name) &&
+    !cell(grid[row], layout.cols.hours) &&
+    !cell(grid[row], layout.cols.email);
+  if (!free) await store.insertRow(TUTOR_TAB, row);
   const writes: CellWrite[] = [{ row, col: layout.cols.name, value: member.name }];
   if (member.email) writes.push({ row, col: layout.cols.email, value: member.email });
-  if (member.grade && layout.cols.grade >= 0) writes.push({ row, col: layout.cols.grade, value: member.grade });
+  if (member.grade && layout.cols.grade >= 0)
+    writes.push({ row, col: layout.cols.grade, value: asNumber(member.grade) });
   if (member.oneOnOne && layout.cols.oneOnOne >= 0)
     writes.push({ row, col: layout.cols.oneOnOne, value: member.oneOnOne });
   if (presentCol >= 0) writes.push({ row, col: presentCol, value: "P" });
@@ -296,7 +311,7 @@ async function tutorSignIn(input: SignInInput, grids: Record<string, Grid>): Pro
   // --- New tutor: add a row under today's day, present this week only -------
   if (!match) {
     const day = (layout.sections.find((s) => s.day === todayDay) ?? layout.sections[0])?.day ?? todayDay;
-    await addTutorRow(layout, { name: input.name, email, day }, week.col);
+    await addTutorRow(layout, grid, { name: input.name, email, day }, week.col);
     await log(input.name, email, notes(`New — added under ${day}`, input.note));
     return { status: "ok", name: input.name, role: "tutor", isNew: true, sessions: 1, hours: HOURS_PER_SESSION };
   }
@@ -305,29 +320,22 @@ async function tutorSignIn(input: SignInInput, grids: Record<string, Grid>): Pro
   const tutor = match;
   const mine = grids[LOG_TAB].filter((r) => cell(r, 4) === "Tutor" && sameName(cell(r, 2), tutor.name));
   const present = tutor.marks.filter((m) => m === "P").length;
-  const result = (status: "ok" | "already", sessions: number, extra: number, extraHour = false): SignInResult => ({
+  const result = (status: "ok" | "already", sessions: number, secondDay = false): SignInResult => ({
     status,
     name: tutor.name,
     role: "tutor",
     isNew: false,
     sessions,
-    hours: sessions * HOURS_PER_SESSION + extra,
-    extraHour,
+    hours: sessions * HOURS_PER_SESSION + tutor.extra,
+    secondDay,
   });
 
   if (tutor.marks[wi] === "P") {
-    const signedInToday = mine.some((r) => cell(r, 1) === date);
-    const earlierThisWeek = mine.some(
-      (r) => cell(r, 1) >= week.start && cell(r, 1) <= addDays(week.start, 6) && cell(r, 1) !== date,
-    );
-    // A second session in the same week goes in the Extra Hours column.
-    if (!signedInToday && earlierThisWeek && layout.cols.extra >= 0) {
-      const extra = tutor.extra + HOURS_PER_SESSION;
-      await store.writeCells(TUTOR_TAB, [{ row: tutor.row, col: layout.cols.extra, value: String(extra) }]);
-      await log(tutor.name, tutor.email, notes("Second session this week — extra hour", input.note));
-      return result("ok", present, extra, true);
-    }
-    return result("already", present, tutor.extra);
+    // Already present this week. A sign-in on another day is a second session:
+    // extra hours are added by an exec, so log it for them and tell the tutor.
+    if (mine.some((r) => cell(r, 1) === date)) return result("already", present);
+    await log(tutor.name, tutor.email, notes("Second day this week — add an extra hour if approved", input.note));
+    return result("already", present, true);
   }
 
   const writes: CellWrite[] = [{ row: tutor.row, col: week.col, value: "P" }];
@@ -340,7 +348,7 @@ async function tutorSignIn(input: SignInInput, grids: Record<string, Grid>): Pro
   }
   await store.writeCells(TUTOR_TAB, writes);
   await log(tutor.name, tutor.email, notes(input.note));
-  return result("ok", present + 1, tutor.extra);
+  return result("ok", present + 1);
 }
 
 // --- Students: one column per session date -----------------------------------
@@ -453,7 +461,7 @@ export function addMember(member: NewMember): Promise<{ ok: true; name: string }
           ((member.email && t.email === member.email) || t.aliases.some((a) => sameName(a, member.name))),
       );
       if (dup) return { ok: false, message: `${dup.name} is already on the ${dup.day} list.` };
-      await addTutorRow(layout, { ...member, day: section.day }, -1);
+      await addTutorRow(layout, grids[TUTOR_TAB], { ...member, day: section.day }, -1);
     } else {
       const grid = grids[STUDENT_TAB];
       const dup = grid.find(
@@ -466,6 +474,62 @@ export function addMember(member: NewMember): Promise<{ ok: true; name: string }
       await store.writeCells(STUDENT_TAB, [{ row, col: 3, value: studentFormula(row), formula: true }]);
     }
     return { ok: true, name: member.name };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Editing the sheet from the dashboard
+// ---------------------------------------------------------------------------
+
+export const TUTOR_MARKS = ["P", "A", "N", ".", "N/A", ""] as const;
+export const STUDENT_MARKS = ["Present", "Excused", ""] as const;
+
+type EditResult = { ok: true } | { ok: false; message: string };
+const STALE_EDIT: EditResult = { ok: false, message: "The sheet changed since this page loaded. Refresh and try again." };
+
+/** Set one attendance cell. `session` is a week label (tutors) or a date (students). */
+export function editAttendance(input: {
+  role: Role;
+  row: number;
+  name: string;
+  session: string;
+  value: string;
+}): Promise<EditResult> {
+  return exclusive(async () => {
+    const store = getStore();
+    if (input.role === "tutor") {
+      if (!(TUTOR_MARKS as readonly string[]).includes(input.value)) return { ok: false, message: "Use P, A, N, . or N/A." };
+      const layout = parseLayout((await store.read([TUTOR_TAB]))[TUTOR_TAB], today());
+      const tutor = layout.tutors.find((t) => t.row === input.row);
+      if (!tutor || tutor.name !== input.name) return STALE_EDIT;
+      const week = layout.weeks.find((w) => w.label === input.session);
+      if (!week) return STALE_EDIT;
+      await store.writeCells(TUTOR_TAB, [{ row: tutor.row, col: week.col, value: input.value }]);
+      return { ok: true };
+    }
+    if (!(STUDENT_MARKS as readonly string[]).includes(input.value)) return { ok: false, message: "Use Present or Excused." };
+    const grid = (await store.read([STUDENT_TAB]))[STUDENT_TAB];
+    if (input.row < 1 || cell(grid[input.row], S_NAME) !== input.name) return STALE_EDIT;
+    const col = (grid[0] ?? []).findIndex((h, i) => i >= S_FIRST_DATE && h.trim() === input.session);
+    if (col === -1) return STALE_EDIT;
+    await store.writeCells(STUDENT_TAB, [{ row: input.row, col, value: input.value }]);
+    return { ok: true };
+  });
+}
+
+/** Set a tutor's Extra Hours cell. */
+export function setExtraHours(input: { row: number; name: string; hours: number }): Promise<EditResult> {
+  return exclusive(async () => {
+    if (!Number.isFinite(input.hours) || input.hours < 0 || input.hours > 200)
+      return { ok: false, message: "Enter a number of hours between 0 and 200." };
+    const store = getStore();
+    const layout = parseLayout((await store.read([TUTOR_TAB]))[TUTOR_TAB], today());
+    if (layout.cols.extra < 0) return { ok: false, message: 'The tutor log has no "Extra Hours" column.' };
+    const tutor = layout.tutors.find((t) => t.row === input.row);
+    if (!tutor || tutor.name !== input.name) return STALE_EDIT;
+    const hours = Math.round(input.hours * 4) / 4;
+    await store.writeCells(TUTOR_TAB, [{ row: tutor.row, col: layout.cols.extra, value: hours === 0 ? "" : hours }]);
+    return { ok: true };
   });
 }
 
@@ -530,6 +594,8 @@ export type Mark = "P" | "A" | "N" | "";
 export type PersonStatus = "reliable" | "inconsistent" | "at-risk" | "new";
 
 export type Person = {
+  /** Row in the spreadsheet (0-based), used when editing from the dashboard. */
+  row: number;
   name: string;
   email: string;
   /** Assigned day (tutors only). */
@@ -547,6 +613,8 @@ export type Person = {
   missedStreak: number;
   status: PersonStatus;
   marks: Mark[];
+  /** Cell values as written in the sheet, one per session (e.g. "P", "N/A", "Present"). */
+  raw: string[];
 };
 
 export type Roster = { sessions: string[]; people: Person[] };
@@ -575,7 +643,10 @@ function summarize(marks: Mark[], sessions: string[]) {
   return { attended, expected, rate, missedStreak, lastAttended, status };
 }
 
-function tutorRoster(grid: Grid, date: string): Roster & { days: string[]; currentWeek: string } {
+function tutorRoster(
+  grid: Grid,
+  date: string,
+): Roster & { days: string[]; currentWeek: string; canEditExtra: boolean } {
   const layout = parseLayout(grid, date);
   // Leave out weeks that haven't started yet.
   const shown = layout.weeks.map((w, i) => ({ w, i })).filter(({ w }) => w.start <= date);
@@ -587,6 +658,8 @@ function tutorRoster(grid: Grid, date: string): Roster & { days: string[]; curre
     });
     const s = summarize(marks, sessions);
     return {
+      row: t.row,
+      raw: shown.map(({ i }) => t.marks[i]),
       name: t.name,
       email: t.email,
       day: t.day,
@@ -604,6 +677,7 @@ function tutorRoster(grid: Grid, date: string): Roster & { days: string[]; curre
     people,
     days: layout.sections.map((s) => s.day),
     currentWeek: wi >= 0 ? layout.weeks[wi].label : "",
+    canEditExtra: layout.cols.extra >= 0,
   };
 }
 
@@ -628,6 +702,8 @@ function studentRoster(grid: Grid, date: string): Roster {
       return (joined && c.date < joined) || c.date === date ? "" : "A";
     });
     people.push({
+      row: r,
+      raw: cols.map((c) => cell(row, c.i)),
       name,
       email: cell(row, S_EMAIL),
       day: "",
@@ -651,6 +727,8 @@ export type Overview = {
   days: string[];
   /** Label of this week's column, or "" if it hasn't been added yet. */
   currentWeek: string;
+  /** The tutor log has an Extra Hours column. */
+  canEditExtra: boolean;
   today: { time: string; name: string; email: string; role: string; note: string }[];
   tutors: Roster;
   students: Roster;
@@ -667,7 +745,7 @@ export async function getOverview(): Promise<Overview> {
     grids = await getStore().read(OVERVIEW_TABS);
   }
   const code = codeFor(grids.Codes, date) ?? (await generateCode());
-  const { days, currentWeek, ...tutors } = tutorRoster(grids[TUTOR_TAB], date);
+  const { days, currentWeek, canEditExtra, ...tutors } = tutorRoster(grids[TUTOR_TAB], date);
   return {
     date,
     weekday: weekdayOf(date),
@@ -675,6 +753,7 @@ export async function getOverview(): Promise<Overview> {
     hoursPerSession: HOURS_PER_SESSION,
     days,
     currentWeek,
+    canEditExtra,
     today: grids[LOG_TAB]
       .slice(1)
       .filter((r) => cell(r, 1) === date)
