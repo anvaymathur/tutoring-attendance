@@ -81,7 +81,11 @@ export default function SignInForm() {
               : "You're signed in"}
         </h2>
         <p className="mt-1 text-slate-600">
-          {done.isNew ? `Welcome, ${done.name}! You've been added to the roster.` : `Thanks, ${done.name}.`}
+          {done.isNew
+            ? done.role === "tutor"
+              ? `Welcome, ${done.name}! You've been added to the roster.`
+              : `Welcome, ${done.name}! Glad you came.`
+            : `Thanks, ${done.name}.`}
         </p>
         {done.secondDay && (
           <p className="mt-4 rounded-xl bg-amber-50 px-4 py-3 text-left text-sm text-amber-900">
@@ -93,7 +97,11 @@ export default function SignInForm() {
           <div className="rounded-xl bg-slate-50 px-4 py-3">
             <div className="text-2xl font-semibold">{done.sessions}</div>
             <div className="text-slate-500">
-              {done.role === "tutor" ? (done.sessions === 1 ? "week" : "weeks") : done.sessions === 1 ? "session" : "sessions"} attended
+              {done.role === "tutor"
+                ? `${done.sessions === 1 ? "week" : "weeks"} attended`
+                : done.sessions === 1
+                  ? "visit so far"
+                  : "visits so far"}
             </div>
           </div>
           {done.role === "tutor" && (

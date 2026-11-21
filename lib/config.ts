@@ -45,3 +45,6 @@ export function weekdayOf(date: string): string {
     new Date(`${date}T00:00:00Z`),
   );
 }
+
+/** Spreadsheet tab that logs which students came each day. */
+export const STUDENT_LOG_TAB = "Student Log";

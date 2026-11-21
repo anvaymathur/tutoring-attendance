@@ -7,8 +7,8 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { googleConfigured, TUTOR_TAB } from "./config";
-import { google, SHEETS } from "./google";
+import { googleConfigured, STUDENT_LOG_TAB, TUTOR_TAB } from "./config";
+import { google, GoogleApiError, SHEETS } from "./google";
 import { getActiveSheetId } from "./sheetconfig";
 
 export type Grid = string[][];
@@ -28,6 +28,8 @@ export interface Store {
   insertRow(tab: string, index: number, likeRowAbove?: boolean): Promise<void>;
   /** Insert one empty column so that it becomes column `index` (0-based). */
   insertColumn(tab: string, index: number): Promise<void>;
+  /** Style a new day in the Student Log (Google Sheets only). `weekStart` is the week's first day column. */
+  formatStudentDay?(col: number, weekStart: number): Promise<void>;
 }
 
 /** Thrown when Google is set up but no spreadsheet has been chosen yet. */
@@ -45,7 +47,8 @@ export const TAB_TEMPLATES: Record<string, Grid> = {
     ["Tuesday"],
     ["Thursday"],
   ],
-  Students: [["Name", "Email", "Joined", "Sessions Attended"]],
+  // Filled in day by day; see studentlog.ts.
+  [STUDENT_LOG_TAB]: [[]],
   "Sign-in Log": [["Timestamp", "Date", "Name", "Email", "Role", "Note"]],
   Codes: [["Date", "Code", "Created"]],
   "Closed Weeks": [["Week", "Closed At", "Marked Absent"]],
@@ -108,6 +111,16 @@ export function appTabHeaderRequests(sheetId: number, columns: number) {
   ];
 }
 
+/** The Student Log keeps its four header rows (week, day, count, Name/Email) in view. */
+function studentLogFreeze(sheetId: number) {
+  return {
+    updateSheetProperties: {
+      properties: { sheetId, gridProperties: { frozenRowCount: 4 } },
+      fields: "gridProperties.frozenRowCount",
+    },
+  };
+}
+
 export class GoogleStore implements Store {
   private ensured = new Map<string, Promise<void>>();
 
@@ -150,14 +163,20 @@ export class GoogleStore implements Store {
           `${base}:batchUpdate`,
           { requests: missing.map((title) => ({ addSheet: { properties: { title } } })) },
         );
-        await google("POST", `${base}/values:batchUpdate`, {
-          valueInputOption: "RAW",
-          data: missing.map((title) => ({ range: `${quoteTab(title)}!A1`, values: template(title) })),
-        });
+        const withRows = missing.filter((t) => template(t)[0].length > 0);
+        if (withRows.length)
+          await google("POST", `${base}/values:batchUpdate`, {
+            valueInputOption: "RAW",
+            data: withRows.map((title) => ({ range: `${quoteTab(title)}!A1`, values: template(title) })),
+          });
         const styling = added.replies
           .map((r) => r.addSheet.properties)
           .filter((p) => p.title !== TUTOR_TAB)
-          .flatMap((p) => appTabHeaderRequests(p.sheetId, TAB_TEMPLATES[p.title][0].length));
+          .flatMap((p) =>
+            p.title === STUDENT_LOG_TAB
+              ? [studentLogFreeze(p.sheetId)]
+              : appTabHeaderRequests(p.sheetId, TAB_TEMPLATES[p.title][0].length),
+          );
         if (styling.length) await google("POST", `${base}:batchUpdate`, { requests: styling });
       })().catch((err) => {
         this.ensured.delete(id);
@@ -169,6 +188,19 @@ export class GoogleStore implements Store {
   }
 
   async read(tabs: string[]): Promise<Record<string, Grid>> {
+    try {
+      return await this.readOnce(tabs);
+    } catch (err) {
+      // A tab was deleted or renamed since this server last checked: recreate the app's tabs and retry.
+      if (err instanceof GoogleApiError && err.status === 400 && /parse range/i.test(err.message)) {
+        this.ensured.clear();
+        return this.readOnce(tabs);
+      }
+      throw err;
+    }
+  }
+
+  private async readOnce(tabs: string[]): Promise<Record<string, Grid>> {
     const base = await this.base();
     const qs = tabs.map((t) => `ranges=${this.range(t)}`).join("&");
     const data = await google<{ valueRanges: { values?: Grid }[] }>("GET", `${base}/values:batchGet?${qs}`);
@@ -176,7 +208,7 @@ export class GoogleStore implements Store {
     const blank: string[] = [];
     tabs.forEach((t, i) => {
       const values = (data.valueRanges[i].values || []).map((r) => r.map((c) => String(c)));
-      if (values.length === 0) blank.push(t);
+      if (values.length === 0 && template(t)[0].length > 0) blank.push(t);
       out[t] = values.length ? values : template(t);
     });
     // A tab that exists but is completely empty still needs its starting rows.
@@ -260,6 +292,48 @@ export class GoogleStore implements Store {
 
   insertColumn(tab: string, index: number) {
     return this.insert(tab, "COLUMNS", index);
+  }
+
+  async formatStudentDay(col: number, weekStart: number): Promise<void> {
+    const base = await this.base();
+    const sheet = await this.sheet(base, STUDENT_LOG_TAB);
+    if (sheet.gridProperties.columnCount < col + 2) {
+      await google("POST", `${base}:batchUpdate`, {
+        requests: [{ appendDimension: { sheetId: sheet.sheetId, dimension: "COLUMNS", length: col + 22 - sheet.gridProperties.columnCount } }],
+      });
+    }
+    const sheetId = sheet.sheetId;
+    const range = (r0: number, r1: number, c0: number, c1: number) => ({
+      sheetId,
+      startRowIndex: r0,
+      endRowIndex: r1,
+      startColumnIndex: c0,
+      endColumnIndex: c1,
+    });
+    const fmt = (r: ReturnType<typeof range>, f: object, fields: string) => ({
+      repeatCell: { range: r, cell: { userEnteredFormat: f }, fields: `userEnteredFormat(${fields})` },
+    });
+    const thin = { style: "SOLID", width: 1, color: { red: 0, green: 0, blue: 0 } };
+    const medium = { style: "SOLID_MEDIUM", width: 2, color: { red: 0, green: 0, blue: 0 } };
+    const week = range(0, 1, weekStart, col + 2);
+    await google("POST", `${base}:batchUpdate`, {
+      requests: [
+        // The week label spans every day of that week so far.
+        { unmergeCells: { range: week } },
+        { mergeCells: { range: week, mergeType: "MERGE_ALL" } },
+        fmt(week, { backgroundColor: { red: 0.851, green: 0.851, blue: 0.851 }, horizontalAlignment: "CENTER", textFormat: { bold: true } }, "backgroundColor,horizontalAlignment,textFormat.bold"),
+        { mergeCells: { range: range(1, 2, col, col + 2), mergeType: "MERGE_ALL" } },
+        fmt(range(1, 2, col, col + 2), { backgroundColor: { red: 0.937, green: 0.937, blue: 0.937 }, horizontalAlignment: "CENTER", textFormat: { bold: true } }, "backgroundColor,horizontalAlignment,textFormat.bold"),
+        { mergeCells: { range: range(2, 3, col, col + 2), mergeType: "MERGE_ALL" } },
+        fmt(range(2, 3, col, col + 2), { horizontalAlignment: "CENTER", textFormat: { italic: true, foregroundColor: { red: 0.4, green: 0.4, blue: 0.4 } } }, "horizontalAlignment,textFormat(italic,foregroundColor)"),
+        fmt(range(3, 4, col, col + 2), { textFormat: { bold: true } }, "textFormat.bold"),
+        { updateBorders: { range: range(0, 4, col, col + 2), top: thin, bottom: thin, innerHorizontal: thin } },
+        // A heavier line between days.
+        { updateBorders: { range: range(0, 500, col, col + 2), left: medium, right: medium } },
+        { updateDimensionProperties: { range: { sheetId, dimension: "COLUMNS", startIndex: col, endIndex: col + 1 }, properties: { pixelSize: 160 }, fields: "pixelSize" } },
+        { updateDimensionProperties: { range: { sheetId, dimension: "COLUMNS", startIndex: col + 1, endIndex: col + 2 }, properties: { pixelSize: 200 }, fields: "pixelSize" } },
+      ],
+    });
   }
 }
 

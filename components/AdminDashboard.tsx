@@ -653,7 +653,6 @@ function ManualAdd({ reload }: { reload: Reload }) {
 }
 
 function AddMember({ days, reload, onClose }: { days: string[]; reload: Reload; onClose: () => void }) {
-  const [role, setRole] = useState<Role>("tutor");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [day, setDay] = useState(days[0] ?? "");
@@ -669,12 +668,12 @@ function AddMember({ days, reload, onClose }: { days: string[]; reload: Reload; 
         e.preventDefault();
         setBusy(true);
         setMsg(null);
-        const { data: r } = await post("/api/admin/members", { role, name, email, day, grade, oneOnOne });
+        const { data: r } = await post("/api/admin/members", { name, email, day, grade, oneOnOne });
         setBusy(false);
         if (!r.ok) return setMsg({ ok: false, text: r.message || "Couldn't add them." });
         setMsg({
           ok: true,
-          text: `${r.name} added to the ${role === "tutor" ? `${day} tutors` : "students"} in the spreadsheet.`,
+          text: `${r.name} added to the ${day} tutors in the spreadsheet.`,
         });
         setName("");
         setEmail("");
@@ -682,19 +681,16 @@ function AddMember({ days, reload, onClose }: { days: string[]; reload: Reload; 
       }}
     >
       <div className="flex items-center justify-between">
-        <p className="text-sm font-semibold">Add a new member</p>
+        <p className="text-sm font-semibold">Add a tutor</p>
         <button type="button" onClick={onClose} className="text-sm text-slate-500 hover:text-slate-800">
           Close
         </button>
       </div>
       <p className="mt-0.5 text-xs text-slate-500">
-        Adds a row to the spreadsheet. Attendance isn&apos;t marked — they sign in as usual.
+        Adds them under their day in the tutor log. Attendance isn&apos;t marked: they sign in as usual. Students don&apos;t
+        need adding; they show up in the Students tab when they sign in.
       </p>
       <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-6">
-        <select aria-label="Role" value={role} onChange={(e) => setRole(e.target.value as Role)} className={field}>
-          <option value="tutor">Tutor</option>
-          <option value="student">Student</option>
-        </select>
         <input
           aria-label="Full name"
           required
@@ -711,36 +707,32 @@ function AddMember({ days, reload, onClose }: { days: string[]; reload: Reload; 
           onChange={(e) => setEmail(e.target.value)}
           className={`${field} lg:col-span-2`}
         />
-        {role === "tutor" && (
-          <>
-            <select aria-label="Assigned day" required value={day} onChange={(e) => setDay(e.target.value)} className={field}>
-              {days.map((d) => (
-                <option key={d}>{d}</option>
-              ))}
-            </select>
-            <select aria-label="Tutoring grade" value={grade} onChange={(e) => setGrade(e.target.value)} className={field}>
-              <option value="">Grade…</option>
-              {["9", "10", "11", "12"].map((g) => (
-                <option key={g}>{g}</option>
-              ))}
-            </select>
-            <input
-              aria-label="1 on 1 tutoring"
-              list="one-on-one-options"
-              placeholder="1 on 1 (YES, NO, …)"
-              value={oneOnOne}
-              onChange={(e) => setOneOnOne(e.target.value)}
-              className={`${field} lg:col-span-2`}
-            />
-            <datalist id="one-on-one-options">
-              {["YES", "NO", "-", "GR 9 PROG", "GR 10 PROG"].map((o) => (
-                <option key={o} value={o} />
-              ))}
-            </datalist>
-          </>
-        )}
+        <select aria-label="Assigned day" required value={day} onChange={(e) => setDay(e.target.value)} className={field}>
+          {days.map((d) => (
+            <option key={d}>{d}</option>
+          ))}
+        </select>
+        <select aria-label="Tutoring grade" value={grade} onChange={(e) => setGrade(e.target.value)} className={field}>
+          <option value="">Grade…</option>
+          {["9", "10", "11", "12"].map((g) => (
+            <option key={g}>{g}</option>
+          ))}
+        </select>
+        <input
+          aria-label="1 on 1 tutoring"
+          list="one-on-one-options"
+          placeholder="1 on 1 (YES, NO, …)"
+          value={oneOnOne}
+          onChange={(e) => setOneOnOne(e.target.value)}
+          className={`${field} lg:col-span-2`}
+        />
+        <datalist id="one-on-one-options">
+          {["YES", "NO", "-", "GR 9 PROG", "GR 10 PROG"].map((o) => (
+            <option key={o} value={o} />
+          ))}
+        </datalist>
         <button disabled={busy} className={primary}>
-          {busy ? "Adding…" : "Add member"}
+          {busy ? "Adding…" : "Add tutor"}
         </button>
       </div>
       {msg && (
@@ -753,30 +745,30 @@ function AddMember({ days, reload, onClose }: { days: string[]; reload: Reload; 
 }
 
 function Rosters({ data, reload }: { data: Data; reload: Reload }) {
-  const [tab, setTab] = useState<"tutors" | "students" | "grid">("tutors");
-  const [gridRole, setGridRole] = useState<Role>("tutor");
+  const [tab, setTab] = useState<"tutors" | "grid" | "students">("tutors");
   const [day, setDay] = useState("");
   const [query, setQuery] = useState("");
   const [adding, setAdding] = useState(false);
 
-  const showingTutors = tab === "tutors" || (tab === "grid" && gridRole === "tutor");
   const tutors = useMemo(
     () => ({ ...data.tutors, people: day ? data.tutors.people.filter((p) => p.day === day) : data.tutors.people }),
     [data.tutors, day],
   );
   const flagged = tutors.people.filter((p) => p.status === "at-risk").length;
+  const todayCount = data.students.days.find((d) => d.date === data.date)?.entries.length ?? 0;
   const tabs = [
     { id: "tutors", label: `Tutors (${data.tutors.people.length})` },
-    { id: "students", label: `Students (${data.students.people.length})` },
-    { id: "grid", label: "Attendance sheet" },
+    { id: "grid", label: "Tutor attendance sheet" },
+    { id: "students", label: `Students (${todayCount} today)` },
   ] as const;
   const pill = (active: boolean) =>
     `rounded-full px-3 py-1 text-sm font-medium ${active ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"}`;
+  const showingTutors = tab !== "students";
 
   return (
     <section className={`${card} mt-4`}>
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-4 pt-3 sm:px-6">
-        <div className="flex gap-1" role="tablist">
+        <div className="flex flex-wrap gap-1" role="tablist">
           {tabs.map((t) => (
             <button
               key={t.id}
@@ -802,29 +794,25 @@ function Rosters({ data, reload }: { data: Data; reload: Reload }) {
           <a href={`/api/admin/export?role=${showingTutors ? "tutor" : "student"}`} className={btn}>
             Download CSV
           </a>
-          <button className={primary} onClick={() => setAdding((v) => !v)}>
-            + Add member
-          </button>
+          {showingTutors && (
+            <button className={primary} onClick={() => setAdding((v) => !v)}>
+              + Add tutor
+            </button>
+          )}
         </div>
       </div>
 
-      {adding && <AddMember days={data.days} reload={reload} onClose={() => setAdding(false)} />}
+      {adding && showingTutors && <AddMember days={data.days} reload={reload} onClose={() => setAdding(false)} />}
 
-      <div className="flex flex-wrap gap-2 px-4 pt-4 sm:px-6">
-        {tab === "grid" &&
-          (["tutor", "student"] as const).map((r) => (
-            <button key={r} onClick={() => setGridRole(r)} aria-pressed={gridRole === r} className={`${pill(gridRole === r)} capitalize`}>
-              {r}s
-            </button>
-          ))}
-        {tab === "grid" && showingTutors && <span className="mx-1 w-px bg-slate-200" />}
-        {showingTutors &&
-          ["", ...data.days].map((d) => (
+      {showingTutors && (
+        <div className="flex flex-wrap gap-2 px-4 pt-4 sm:px-6">
+          {["", ...data.days].map((d) => (
             <button key={d} onClick={() => setDay(d)} aria-pressed={day === d} className={pill(day === d)}>
               {d || "All days"}
             </button>
           ))}
-      </div>
+        </div>
+      )}
 
       {tab === "tutors" && flagged > 0 && (
         <p className="mx-4 mt-4 rounded-lg bg-rose-50 px-4 py-3 text-sm text-rose-700 sm:mx-6">
@@ -836,18 +824,149 @@ function Rosters({ data, reload }: { data: Data; reload: Reload }) {
       )}
 
       {tab === "tutors" && <PeopleTable roster={tutors} query={query} tutors />}
-      {tab === "students" && <PeopleTable roster={data.students} query={query} />}
       {tab === "grid" && (
-        <Grid
-          key={gridRole}
-          roster={gridRole === "tutor" ? tutors : data.students}
-          query={query}
-          role={gridRole}
-          canEditExtra={data.canEditExtra}
-          reload={reload}
-        />
+        <Grid roster={tutors} query={query} role="tutor" canEditExtra={data.canEditExtra} reload={reload} />
       )}
+      {tab === "students" && <StudentLogView log={data.students} today={data.date} query={query} reload={reload} />}
     </section>
+  );
+}
+
+/** "Tue, Nov 17, 2026" -> "Tue, Nov 17" when it's this year. */
+const shortDay = (label: string, today: string) => label.replace(new RegExp(`,\\s*${today.slice(0, 4)}$`), "");
+
+function StudentLogView({
+  log,
+  today,
+  query,
+  reload,
+}: {
+  log: Overview["students"];
+  today: string;
+  query: string;
+  reload: Reload;
+}) {
+  const [showAll, setShowAll] = useState(false);
+  const [error, setError] = useState("");
+  const [removing, setRemoving] = useState<string | null>(null);
+  const q = query.trim().toLowerCase();
+  const match = (e: { name: string; email: string }) =>
+    !q || e.name.toLowerCase().includes(q) || e.email.toLowerCase().includes(q);
+  const days = log.days
+    .map((d) => ({ ...d, shown: d.entries.filter(match) }))
+    .filter((d) => !q || d.shown.length > 0);
+  const visible = showAll ? days : days.slice(0, 8);
+
+  // Visits in the current week (Monday to Sunday).
+  const monday = (() => {
+    const d = new Date(`${today}T00:00:00Z`);
+    d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
+    return d.toISOString().slice(0, 10);
+  })();
+  const thisWeek = log.days.filter((d) => d.date >= monday && d.date <= today).reduce((n, d) => n + d.entries.length, 0);
+  const todayCount = log.days.find((d) => d.date === today)?.entries.length ?? 0;
+
+  async function remove(date: string, row: number, name: string) {
+    if (!window.confirm(`Remove ${name} from this day's list?`)) return;
+    setRemoving(`${date}|${row}`);
+    setError("");
+    const { ok, data: r } = await post("/api/admin/student-entry", { date, row, name });
+    if (!ok || !r.ok) setError(r.message || "Couldn't remove them.");
+    await reload();
+    setRemoving(null);
+  }
+
+  if (log.days.length === 0)
+    return <Empty text="No students have signed in yet. Each day's list starts with the first student to sign in." />;
+
+  return (
+    <div className="p-4 sm:p-6">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        {[
+          { n: todayCount, label: "today" },
+          { n: thisWeek, label: "visits this week" },
+          { n: log.totalVisits, label: "visits in total" },
+          { n: log.uniqueStudents, label: "different students" },
+        ].map((s) => (
+          <div key={s.label} className="rounded-xl bg-slate-50 px-4 py-3">
+            <div className="text-2xl font-semibold tabular-nums">{s.n}</div>
+            <div className="text-sm text-slate-500">{s.label}</div>
+          </div>
+        ))}
+      </div>
+
+      {error && (
+        <p role="alert" className="mt-4 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">
+          {error}
+        </p>
+      )}
+
+      <div className="mt-5 grid gap-6 lg:grid-cols-[1fr_18rem]">
+        <div>
+          <h3 className="text-sm font-medium text-slate-500">By day</h3>
+          {days.length === 0 && <p className="mt-3 text-sm text-slate-400">No one matches that search.</p>}
+          <div className="mt-2 space-y-3">
+            {visible.map((d) => (
+              <details key={d.date} open={d.date === today || Boolean(q)} className="rounded-xl border border-slate-200">
+                <summary className="flex cursor-pointer items-center justify-between gap-3 px-4 py-2.5">
+                  <span className="font-medium">
+                    {shortDay(d.label, today)}
+                    {d.date === today && <span className="ml-2 rounded bg-indigo-100 px-1.5 py-0.5 text-xs text-indigo-700">Today</span>}
+                  </span>
+                  <span className="text-sm text-slate-500 tabular-nums">
+                    {d.entries.length} {d.entries.length === 1 ? "student" : "students"}
+                  </span>
+                </summary>
+                <table className="w-full border-t border-slate-100 text-left text-sm">
+                  <tbody className="divide-y divide-slate-100">
+                    {d.shown.map((e, i) => (
+                      <tr key={e.row}>
+                        <td className="w-8 px-4 py-1.5 text-slate-400 tabular-nums">{d.entries.indexOf(e) + 1 || i + 1}</td>
+                        <td className="py-1.5 font-medium">{e.name}</td>
+                        <td className="py-1.5 text-slate-500">{e.email}</td>
+                        <td className="w-10 px-3 py-1.5 text-right">
+                          <button
+                            onClick={() => remove(d.date, e.row, e.name)}
+                            disabled={removing === `${d.date}|${e.row}`}
+                            aria-label={`Remove ${e.name} from ${d.label}`}
+                            title="Remove from this day"
+                            className="rounded px-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
+                          >
+                            ✕
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </details>
+            ))}
+          </div>
+          {days.length > 8 && (
+            <button onClick={() => setShowAll((v) => !v)} className="mt-3 text-sm text-indigo-700 hover:underline">
+              {showAll ? "Show fewer days" : `Show all ${days.length} days`}
+            </button>
+          )}
+        </div>
+
+        <div>
+          <h3 className="text-sm font-medium text-slate-500">Comes most often</h3>
+          <ol className="mt-2 divide-y divide-slate-100 rounded-xl border border-slate-200 text-sm">
+            {log.regulars.filter(match).map((p) => (
+              <li key={`${p.name}|${p.email}`} className="flex items-center justify-between gap-3 px-4 py-2">
+                <span className="min-w-0">
+                  <span className="block truncate font-medium">{p.name}</span>
+                  {p.email && <span className="block truncate text-xs text-slate-400">{p.email}</span>}
+                </span>
+                <span className="shrink-0 text-slate-500 tabular-nums">
+                  {p.visits} {p.visits === 1 ? "visit" : "visits"}
+                </span>
+              </li>
+            ))}
+          </ol>
+        </div>
+      </div>
+    </div>
   );
 }
 

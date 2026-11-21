@@ -25,7 +25,21 @@ The app works with the **Weekly Log** tab of the tutor hour log as it is:
 - One column per week, labelled like `Nov 9 - Nov 13`. Cells hold `P` (present), `A` (absent), `N` (notified absence), `.` or `N/A`.
 - Columns are found by their header text, so they can be reordered. Notes in names such as `- Exec` or `(first 2 weeks thursday)` are ignored when matching.
 
-The app also keeps four tabs of its own in the same spreadsheet and creates them if they're missing: `Students` (one column per session date), `Sign-in Log` (every sign-in with a timestamp), `Codes` (daily codes) and `Closed Weeks` (which weeks have had absences filled in).
+The app also keeps four tabs of its own in the same spreadsheet and creates them if they're missing: `Student Log` (see below), `Sign-in Log` (every sign-in with a timestamp), `Codes` (daily codes) and `Closed Weeks` (which weeks have had absences filled in).
+
+### Student Log
+
+Students are drop-in, so instead of a fixed roster the `Student Log` tab records who came each day. Every day gets a Name/Email column pair, added the first time a student signs in that day:
+
+| Nov 16 - Nov 20 | | | |
+| --- | --- | --- | --- |
+| **Tue, Nov 17, 2026** | | **Thu, Nov 19, 2026** | |
+| *12 students* | | *9 students* | |
+| **Name** | **Email** | **Name** | **Email** |
+| Ava Chen | ava@example.com | Leo Brown | |
+| … | | … | |
+
+The week label spans that week's days, the count under each day is a live formula, and each student who signs in goes on the next row down. The four header rows stay frozen while scrolling. (A `Students` tab from an earlier version of the app is left as it was and no longer used.)
 
 ## What happens when someone signs in
 
@@ -38,7 +52,7 @@ The app also keeps four tabs of its own in the same spreadsheet and creates them
 5. Extra hours are never added automatically. If a tutor who is already present this week signs in on another day, they're told to talk to an exec, and the visit is noted in the Sign-in Log (and today's list on the dashboard) so an exec can add the hour. Signing in twice on one day does nothing.
 6. If the sheet has no column for the current week yet, one is inserted before Extra Hours and the Hours formulas are extended to cover it.
 
-**Students** are matched the same way in the `Students` tab and marked `Present` under today's date.
+**Students** are added to today's list in the `Student Log`: name and email (email optional). Someone already on today's list (same email, or same name if there's no email) isn't added twice. There's no roster to match against and no "Is this you?" step; the sign-in page tells them how many visits they've made so far.
 
 ## End of each week
 
@@ -56,12 +70,12 @@ On Vercel this runs early every Saturday morning (06:00 UTC, about 1–2 a.m. To
 - **Today's code** — generated automatically each day; show it full screen, replace it, or share the QR code.
 - **Signed in today** — live list, and which of today's assigned tutors haven't arrived.
 - **Mark someone present by hand** — for anyone without a phone.
-- **Add member** — adds a tutor (day, grade, 1 on 1) or student to the spreadsheet without marking attendance.
+- **Add tutor** — adds a tutor (day, grade, 1 on 1) to the hour log without marking attendance. Students don't need adding.
 - **Tutors** — hours, attendance rate, last week attended and a status, filterable by day. *Not showing up* means absent without notice for the last two or more weeks, or for more than 40% of their weeks; *Inconsistent* means more than 20%. Notified absences (`N`) don't count against anyone.
-- **Students** list.
-- **Attendance sheet** — the log as a grid you can edit. Click any cell to set `P`, `A`, `N`, `.`, `N/A` or clear it (students: Present / Excused), and type in **Extra hours** to credit extra sessions. Every change is written straight to the Google Sheet.
+- **Tutor attendance sheet** — the tutor log as a grid you can edit. Click any cell to set `P`, `A`, `N`, `.`, `N/A` or clear it, and type in **Extra hours** to credit extra sessions. Every change is written straight to the Google Sheet.
+- **Students** — today's count, visits this week, total visits and how many different students have come; each day's list of names and emails (with ✕ to remove a duplicate or mistaken sign-in); and the students who come most often.
 - **Sheet settings** — switch to a different Google Sheet by pasting its link, or set up a new one (see below).
-- **Download CSV** for tutors or students.
+- **Download CSV** for tutors, or for students (one row per visit: date, week, name, email).
 
 ## Starting a new sheet (e.g. next semester)
 

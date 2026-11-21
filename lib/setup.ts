@@ -303,7 +303,7 @@ export async function formatSheet(id: string, opts: SetupOptions): Promise<{ wee
     });
   }
 
-  // The app's own tabs (Students, Sign-in Log, ...), created with their headers.
+  // The app's own tabs (Student Log, Sign-in Log, ...), created with their headers.
   await new GoogleStore(id).read(APP_TABS);
 
   return { weeks };

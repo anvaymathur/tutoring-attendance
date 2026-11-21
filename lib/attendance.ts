@@ -1,6 +1,17 @@
 import { randomInt } from "node:crypto";
-import { addDays, HOURS_PER_SESSION, timestamp, today, TUTOR_TAB, weekdayOf } from "./config";
-import { colLetter, getStore, type CellWrite, type Grid } from "./store";
+import { addDays, HOURS_PER_SESSION, STUDENT_LOG_TAB, timestamp, today, TUTOR_TAB, weekdayOf } from "./config";
+import { getStore, type CellWrite, type Grid } from "./store";
+import {
+  countFormula,
+  dayLabel,
+  FIRST_ENTRY,
+  nextDayColumn,
+  parseStudentLog,
+  ROW_COUNT,
+  ROW_DAY,
+  ROW_HEAD,
+  ROW_WEEK,
+} from "./studentlog";
 import {
   hoursFormula,
   parseLayout,
@@ -12,21 +23,11 @@ import {
 
 export type Role = "tutor" | "student";
 
-const STUDENT_TAB = "Students";
 const LOG_TAB = "Sign-in Log";
 const CLOSED_TAB = "Closed Weeks";
-// Students tab: Name | Email | Joined | Sessions Attended | one column per session date
-const S_NAME = 0;
-const S_EMAIL = 1;
-const S_JOINED = 2;
-const S_FIRST_DATE = 4;
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-const PRESENT = "Present";
 
 const cell = (row: string[] | undefined, i: number) => (i < 0 ? "" : (row?.[i] ?? "")).trim();
 const normEmail = (s: string) => s.trim().toLowerCase();
-const isPresent = (v: string) => v.trim().toLowerCase() === "present";
-const isExcused = (v: string) => v.trim().toLowerCase().startsWith("exc");
 
 // --- Names -----------------------------------------------------------------
 
@@ -156,7 +157,7 @@ export function validatePerson(
   return { ok: true, name, email, role };
 }
 
-const SIGNIN_TABS = [TUTOR_TAB, STUDENT_TAB, LOG_TAB];
+const SIGNIN_TABS = [TUTOR_TAB, STUDENT_LOG_TAB, LOG_TAB];
 
 /** Check the whiteboard code, then sign the person in. */
 export function signInWithCode(code: string, input: SignInInput): Promise<SignInResult> {
@@ -367,94 +368,122 @@ async function tutorSignIn(input: SignInInput, grids: Record<string, Grid>): Pro
   return result("ok", present + 1);
 }
 
-// --- Students: one column per session date -----------------------------------
+// --- Students: a log of who came each day (drop-in, no fixed roster) ---------
 
-const studentFormula = (row: number) =>
-  `=COUNTIF(${colLetter(S_FIRST_DATE)}${row + 1}:${row + 1},"${PRESENT}")`;
+/** Same student: same email when both have one, otherwise the same name. */
+function sameStudent(a: { name: string; email: string }, b: { name: string; email: string }): boolean {
+  const ea = normEmail(a.email);
+  const eb = normEmail(b.email);
+  if (ea && eb) return ea === eb;
+  return sameName(a.name, b.name);
+}
 
 async function studentSignIn(input: SignInInput, grids: Record<string, Grid>): Promise<SignInResult> {
   const store = getStore();
   const date = today();
-  const grid = grids[STUDENT_TAB];
   const email = normEmail(input.email);
-  const rows = grid.map((r, i) => ({ r, i })).filter(({ r, i }) => i > 0 && cell(r, S_NAME));
-  const confirm = (i: number, reason: "similar" | "email-differs"): SignInResult => ({
-    status: "confirm",
-    suggestion: cell(grid[i], S_NAME),
-    detail: "Student",
-    row: i,
-    reason,
-  });
+  const me = { name: input.name, email };
+  const days = parseStudentLog(grids[STUDENT_LOG_TAB]);
+  const visitsBefore = days.filter((d) => d.date !== date && d.entries.some((e) => sameStudent(e, me))).length;
 
-  let rowIndex = -1;
-  if (input.confirmRow !== undefined) {
-    if (!sameName(cell(grid[input.confirmRow], S_NAME), input.name)) return STALE;
-    rowIndex = input.confirmRow;
-  } else {
-    if (email) rowIndex = rows.find(({ r }) => normEmail(cell(r, S_EMAIL)) === email)?.i ?? -1;
-    if (rowIndex === -1) {
-      const same = rows.filter(({ r }) => sameName(cell(r, S_NAME), input.name));
-      const compatible = same.find(
-        ({ r }) => !email || !cell(r, S_EMAIL) || normEmail(cell(r, S_EMAIL)) === email,
-      );
-      if (compatible) rowIndex = compatible.i;
-      else if (!input.forceNew) {
-        if (same.length) return confirm(same[0].i, "email-differs");
-        const close = rows.find(({ r }) => similarName(input.name, cell(r, S_NAME)));
-        if (close) return confirm(close.i, "similar");
-      }
+  let day = days.find((d) => d.date === date);
+  if (day?.entries.some((e) => sameStudent(e, me))) {
+    const entry = day.entries.find((e) => sameStudent(e, me))!;
+    return { status: "already", name: entry.name, role: "student", isNew: false, sessions: visitsBefore + 1, hours: 0 };
+  }
+
+  if (!day) {
+    // First student today: start a new Name/Email column pair for the day.
+    const col = nextDayColumn(days);
+    const prev = days.find((d) => d.col === col - 2);
+    const week = weekLabelFor(date);
+    const sameWeek = prev && prev.week === week;
+    const writes: CellWrite[] = [
+      { row: ROW_DAY, col, value: dayLabel(date) },
+      { row: ROW_HEAD, col, value: "Name" },
+      { row: ROW_HEAD, col: col + 1, value: "Email" },
+    ];
+    if (!sameWeek) writes.push({ row: ROW_WEEK, col, value: week });
+    await store.writeCells(STUDENT_LOG_TAB, writes);
+    await store.writeCells(STUDENT_LOG_TAB, [{ row: ROW_COUNT, col, value: countFormula(col), formula: true }]);
+    // The week label spans all of this week's days.
+    let weekStart = col;
+    if (sameWeek) {
+      const sameWeekDays = days.filter((d) => d.week === week);
+      weekStart = Math.min(...sameWeekDays.map((d) => d.col));
+    }
+    await store.formatStudentDay?.(col, weekStart);
+    day = { date, label: dayLabel(date), week, col, entries: [] };
+  }
+
+  const row = day.entries.length ? Math.max(...day.entries.map((e) => e.row)) + 1 : FIRST_ENTRY;
+  const cells: CellWrite[] = [{ row, col: day.col, value: input.name }];
+  if (email) cells.push({ row, col: day.col + 1, value: email });
+  await store.writeCells(STUDENT_LOG_TAB, cells);
+
+  const isNew = !days.some((d) => d.entries.some((e) => sameStudent(e, me)));
+  const note = [isNew ? "First visit" : "", input.note ?? ""].filter(Boolean).join("; ");
+  await store.appendRow(LOG_TAB, [timestamp(), date, input.name, email, "Student", note]);
+  return { status: "ok", name: input.name, role: "student", isNew, sessions: visitsBefore + 1, hours: 0 };
+}
+
+/** Take one entry out of a day's student list (e.g. a duplicate or typo); the rows below move up. */
+export function removeStudentEntry(input: { date: string; row: number; name: string }): Promise<EditResult> {
+  return exclusive(async () => {
+    const store = getStore();
+    const days = parseStudentLog((await store.read([STUDENT_LOG_TAB]))[STUDENT_LOG_TAB]);
+    const day = days.find((d) => d.date === input.date);
+    const index = day?.entries.findIndex((e) => e.row === input.row) ?? -1;
+    if (!day || index === -1 || day.entries[index].name !== input.name) return STALE_EDIT;
+    const rest = day.entries.slice(index + 1);
+    const writes: CellWrite[] = [];
+    // Shift everyone below up one row, then blank the last row.
+    let r = day.entries[index].row;
+    for (const e of rest) {
+      writes.push({ row: r, col: day.col, value: e.name }, { row: r, col: day.col + 1, value: e.email });
+      r = e.row;
+    }
+    writes.push({ row: r, col: day.col, value: "" }, { row: r, col: day.col + 1, value: "" });
+    await store.writeCells(STUDENT_LOG_TAB, writes);
+    return { ok: true };
+  });
+}
+
+export type StudentLogSummary = {
+  /** Most recent day first. */
+  days: { date: string; label: string; week: string; entries: { row: number; name: string; email: string }[] }[];
+  totalVisits: number;
+  uniqueStudents: number;
+  /** Students who came most often. */
+  regulars: { name: string; email: string; visits: number; lastVisit: string }[];
+};
+
+function summarizeStudents(grid: Grid): StudentLogSummary {
+  const days = parseStudentLog(grid).sort((a, b) => b.date.localeCompare(a.date));
+  const people: { name: string; email: string; visits: number; lastVisit: string }[] = [];
+  for (const day of [...days].reverse()) {
+    for (const e of day.entries) {
+      const p = people.find((x) => sameStudent(x, e));
+      if (p) {
+        p.visits++;
+        p.lastVisit = day.date;
+        if (e.email && !p.email) p.email = e.email;
+      } else people.push({ name: e.name, email: e.email, visits: 1, lastVisit: day.date });
     }
   }
-
-  // Make sure today's column exists.
-  const header = grid[0] ?? [];
-  let dateCol = header.findIndex((h, i) => i >= S_FIRST_DATE && h.trim() === date);
-  if (dateCol === -1) {
-    dateCol = Math.max(header.length, S_FIRST_DATE);
-    await store.writeCells(STUDENT_TAB, [{ row: 0, col: dateCol, value: date }]);
-  }
-
-  let isNew = false;
-  let already = false;
-  let name = input.name;
-  let rowValues: string[];
-  if (rowIndex === -1) {
-    // New student: add a row, present today, nothing recorded for earlier days.
-    isNew = true;
-    rowValues = Array(dateCol + 1).fill("");
-    rowValues[S_NAME] = input.name;
-    rowValues[S_EMAIL] = email;
-    rowValues[S_JOINED] = date;
-    rowValues[dateCol] = PRESENT;
-    const newRow = await store.appendRow(STUDENT_TAB, rowValues);
-    await store.writeCells(STUDENT_TAB, [{ row: newRow, col: 3, value: studentFormula(newRow), formula: true }]);
-  } else {
-    rowValues = [...grid[rowIndex]];
-    name = cell(rowValues, S_NAME);
-    already = isPresent(cell(rowValues, dateCol));
-    const writes: CellWrite[] = [];
-    if (!already) writes.push({ row: rowIndex, col: dateCol, value: PRESENT });
-    if (email && !cell(rowValues, S_EMAIL)) writes.push({ row: rowIndex, col: S_EMAIL, value: email });
-    if (!cell(rowValues, 3)) writes.push({ row: rowIndex, col: 3, value: studentFormula(rowIndex), formula: true });
-    await store.writeCells(STUDENT_TAB, writes);
-    while (rowValues.length <= dateCol) rowValues.push("");
-    rowValues[dateCol] = PRESENT;
-  }
-
-  if (!already) {
-    const note = [isNew ? "New — added to roster" : "", input.note ?? ""].filter(Boolean).join("; ");
-    await store.appendRow(LOG_TAB, [timestamp(), date, name, cell(rowValues, S_EMAIL) || email, "Student", note]);
-  }
-  const sessions = rowValues.filter((v, i) => i >= S_FIRST_DATE && isPresent(v)).length;
-  return { status: already ? "already" : "ok", name, role: "student", isNew, sessions, hours: 0 };
+  return {
+    days: days.map(({ date, label, week, entries }) => ({ date, label, week, entries })),
+    totalVisits: days.reduce((n, d) => n + d.entries.length, 0),
+    uniqueStudents: people.length,
+    regulars: people.sort((a, b) => b.visits - a.visits || b.lastVisit.localeCompare(a.lastVisit)).slice(0, 15),
+  };
 }
 
 // ---------------------------------------------------------------------------
-// Adding members from the dashboard
+// Adding tutors from the dashboard
 // ---------------------------------------------------------------------------
 
 export type NewMember = {
-  role: Role;
   name: string;
   email: string;
   day?: string;
@@ -462,33 +491,22 @@ export type NewMember = {
   oneOnOne?: string;
 };
 
+/** Add a tutor to the log without marking attendance. Students don't need adding: they sign in. */
 export function addMember(member: NewMember): Promise<{ ok: true; name: string } | { ok: false; message: string }> {
   return exclusive(async () => {
     const store = getStore();
     const date = today();
-    const grids = await store.read([TUTOR_TAB, STUDENT_TAB]);
-    if (member.role === "tutor") {
-      const layout = parseLayout(grids[TUTOR_TAB], date);
-      const section = layout.sections.find((s) => s.day === member.day);
-      if (!section) return { ok: false, message: "Choose which day this tutor is assigned to." };
-      const dup = layout.tutors.find(
-        (t) =>
-          t.day === section.day &&
-          ((member.email && t.email === member.email) || t.aliases.some((a) => sameName(a, member.name))),
-      );
-      if (dup) return { ok: false, message: `${dup.name} is already on the ${dup.day} list.` };
-      await addTutorRow(layout, grids[TUTOR_TAB], { ...member, day: section.day }, -1);
-    } else {
-      const grid = grids[STUDENT_TAB];
-      const dup = grid.find(
-        (r, i) =>
-          i > 0 &&
-          ((member.email && normEmail(cell(r, S_EMAIL)) === member.email) || sameName(cell(r, S_NAME), member.name)),
-      );
-      if (dup) return { ok: false, message: `${cell(dup, S_NAME)} is already on the student list.` };
-      const row = await store.appendRow(STUDENT_TAB, [member.name, member.email, date, ""]);
-      await store.writeCells(STUDENT_TAB, [{ row, col: 3, value: studentFormula(row), formula: true }]);
-    }
+    const grids = await store.read([TUTOR_TAB]);
+    const layout = parseLayout(grids[TUTOR_TAB], date);
+    const section = layout.sections.find((s) => s.day === member.day);
+    if (!section) return { ok: false, message: "Choose which day this tutor is assigned to." };
+    const dup = layout.tutors.find(
+      (t) =>
+        t.day === section.day &&
+        ((member.email && t.email === member.email) || t.aliases.some((a) => sameName(a, member.name))),
+    );
+    if (dup) return { ok: false, message: `${dup.name} is already on the ${dup.day} list.` };
+    await addTutorRow(layout, grids[TUTOR_TAB], { ...member, day: section.day }, -1);
     return { ok: true, name: member.name };
   });
 }
@@ -498,14 +516,12 @@ export function addMember(member: NewMember): Promise<{ ok: true; name: string }
 // ---------------------------------------------------------------------------
 
 export const TUTOR_MARKS = ["P", "A", "N", ".", "N/A", ""] as const;
-export const STUDENT_MARKS = ["Present", "Excused", ""] as const;
 
 type EditResult = { ok: true } | { ok: false; message: string };
 const STALE_EDIT: EditResult = { ok: false, message: "The sheet changed since this page loaded. Refresh and try again." };
 
-/** Set one attendance cell. `session` is a week label (tutors) or a date (students). */
+/** Set one tutor attendance cell. `session` is the week label. */
 export function editAttendance(input: {
-  role: Role;
   row: number;
   name: string;
   session: string;
@@ -513,22 +529,13 @@ export function editAttendance(input: {
 }): Promise<EditResult> {
   return exclusive(async () => {
     const store = getStore();
-    if (input.role === "tutor") {
-      if (!(TUTOR_MARKS as readonly string[]).includes(input.value)) return { ok: false, message: "Use P, A, N, . or N/A." };
-      const layout = parseLayout((await store.read([TUTOR_TAB]))[TUTOR_TAB], today());
-      const tutor = layout.tutors.find((t) => t.row === input.row);
-      if (!tutor || tutor.name !== input.name) return STALE_EDIT;
-      const week = layout.weeks.find((w) => w.label === input.session);
-      if (!week) return STALE_EDIT;
-      await store.writeCells(TUTOR_TAB, [{ row: tutor.row, col: week.col, value: input.value }]);
-      return { ok: true };
-    }
-    if (!(STUDENT_MARKS as readonly string[]).includes(input.value)) return { ok: false, message: "Use Present or Excused." };
-    const grid = (await store.read([STUDENT_TAB]))[STUDENT_TAB];
-    if (input.row < 1 || cell(grid[input.row], S_NAME) !== input.name) return STALE_EDIT;
-    const col = (grid[0] ?? []).findIndex((h, i) => i >= S_FIRST_DATE && h.trim() === input.session);
-    if (col === -1) return STALE_EDIT;
-    await store.writeCells(STUDENT_TAB, [{ row: input.row, col, value: input.value }]);
+    if (!(TUTOR_MARKS as readonly string[]).includes(input.value)) return { ok: false, message: "Use P, A, N, . or N/A." };
+    const layout = parseLayout((await store.read([TUTOR_TAB]))[TUTOR_TAB], today());
+    const tutor = layout.tutors.find((t) => t.row === input.row);
+    if (!tutor || tutor.name !== input.name) return STALE_EDIT;
+    const week = layout.weeks.find((w) => w.label === input.session);
+    if (!week) return STALE_EDIT;
+    await store.writeCells(TUTOR_TAB, [{ row: tutor.row, col: week.col, value: input.value }]);
     return { ok: true };
   });
 }
@@ -697,43 +704,6 @@ function tutorRoster(
   };
 }
 
-function studentRoster(grid: Grid, date: string): Roster {
-  const header = grid[0] ?? [];
-  const cols = header
-    .map((h, i) => ({ date: h.trim(), i }))
-    .filter((c) => c.i >= S_FIRST_DATE && DATE_RE.test(c.date))
-    .sort((a, b) => a.date.localeCompare(b.date));
-  const sessions = cols.map((c) => c.date);
-  const people: Person[] = [];
-  for (let r = 1; r < grid.length; r++) {
-    const row = grid[r];
-    const name = cell(row, S_NAME);
-    if (!name) continue;
-    const joined = DATE_RE.test(cell(row, S_JOINED)) ? cell(row, S_JOINED) : "";
-    const marks = cols.map((c): Mark => {
-      const v = cell(row, c.i);
-      if (isPresent(v)) return "P";
-      if (isExcused(v)) return "N";
-      // Blank counts as absent once they've joined and the day is over.
-      return (joined && c.date < joined) || c.date === date ? "" : "A";
-    });
-    people.push({
-      row: r,
-      raw: cols.map((c) => cell(row, c.i)),
-      name,
-      email: cell(row, S_EMAIL),
-      day: "",
-      grade: "",
-      oneOnOne: "",
-      extraHours: 0,
-      hours: 0,
-      marks,
-      ...summarize(marks, sessions),
-    });
-  }
-  return { sessions, people };
-}
-
 export type Overview = {
   date: string;
   weekday: string;
@@ -747,10 +717,10 @@ export type Overview = {
   canEditExtra: boolean;
   today: { time: string; name: string; email: string; role: string; note: string }[];
   tutors: Roster;
-  students: Roster;
+  students: StudentLogSummary;
 };
 
-const OVERVIEW_TABS = ["Codes", TUTOR_TAB, STUDENT_TAB, LOG_TAB, CLOSED_TAB];
+const OVERVIEW_TABS = ["Codes", TUTOR_TAB, STUDENT_LOG_TAB, LOG_TAB, CLOSED_TAB];
 
 export async function getOverview(): Promise<Overview> {
   const date = today();
@@ -782,27 +752,26 @@ export async function getOverview(): Promise<Overview> {
       }))
       .reverse(),
     tutors,
-    students: studentRoster(grids[STUDENT_TAB], date),
+    students: summarizeStudents(grids[STUDENT_LOG_TAB]),
   };
 }
 
 export async function exportCsv(role: Role): Promise<string> {
   const date = today();
-  const tab = role === "tutor" ? TUTOR_TAB : STUDENT_TAB;
-  const grid = (await getStore().read([tab]))[tab];
-  const roster = role === "tutor" ? tutorRoster(grid, date) : studentRoster(grid, date);
-  const pct = (p: Person) => (p.rate === null ? "" : String(Math.round(p.rate * 100)));
-  const head =
-    role === "tutor"
-      ? ["Name", "Day", "Email", "Grade", "1 on 1", "Hours", "Extra Hours", "Attendance %", ...roster.sessions]
-      : ["Name", "Email", "Sessions Attended", "Attendance %", ...roster.sessions];
-  const lines = [head];
-  for (const p of roster.people) {
-    lines.push(
-      role === "tutor"
-        ? [p.name, p.day, p.email, p.grade, p.oneOnOne, String(p.hours), String(p.extraHours), pct(p), ...p.marks]
-        : [p.name, p.email, String(p.attended), pct(p), ...p.marks],
+  const lines: string[][] = [];
+  if (role === "tutor") {
+    const roster = tutorRoster((await getStore().read([TUTOR_TAB]))[TUTOR_TAB], date);
+    const pct = (p: Person) => (p.rate === null ? "" : String(Math.round(p.rate * 100)));
+    lines.push(["Name", "Day", "Email", "Grade", "1 on 1", "Hours", "Extra Hours", "Attendance %", ...roster.sessions]);
+    for (const p of roster.people)
+      lines.push([p.name, p.day, p.email, p.grade, p.oneOnOne, String(p.hours), String(p.extraHours), pct(p), ...p.marks]);
+  } else {
+    // One row per student visit, oldest first.
+    const days = parseStudentLog((await getStore().read([STUDENT_LOG_TAB]))[STUDENT_LOG_TAB]).sort((a, b) =>
+      a.date.localeCompare(b.date),
     );
+    lines.push(["Date", "Week", "Name", "Email"]);
+    for (const d of days) for (const e of d.entries) lines.push([d.date, d.week, e.name, e.email]);
   }
   const esc = (v: string) => {
     // Neutralise spreadsheet formulas in user-typed text.
