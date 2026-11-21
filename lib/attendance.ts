@@ -474,7 +474,8 @@ function weekToClose(grids: Record<string, Grid>, date: string) {
   const layout = parseLayout(grids[TUTOR_TAB], date);
   // If two columns cover the same week, the first one is the one sign-ins use.
   const ended = layout.weeks
-    .filter((w) => addDays(w.start, 6) < date && layout.weeks.find((x) => x.start === w.start) === w)
+    // A week is over once its Friday has passed (week columns start on Monday).
+    .filter((w) => addDays(w.start, 4) < date && layout.weeks.find((x) => x.start === w.start) === w)
     .sort((a, b) => a.start.localeCompare(b.start));
   const week = ended[ended.length - 1];
   if (!week) return null;

@@ -40,14 +40,14 @@ The app also keeps four tabs of its own in the same spreadsheet and creates them
 
 ## End of each week
 
-Once a week is over (after Sunday), every tutor with a blank cell for that week is marked `A`. To avoid filling in absences that didn't happen:
+At the end of each Friday, every tutor with a blank cell for that week is marked `A`. To avoid filling in absences that didn't happen:
 
 - a day's section is skipped if nobody in it was present that week (no session, e.g. a holiday);
 - only weeks in which the app recorded at least one tutor sign-in are closed, so older hand-kept weeks are never rewritten;
 - tutors who joined in a later week are skipped;
 - existing marks (`P`, `N`, `.` …) are never overwritten.
 
-On Vercel this runs every Monday from the schedule in `vercel.json` (set `CRON_SECRET`). It also runs the next time someone opens the dashboard, so it still happens without the schedule.
+On Vercel this runs early every Saturday morning (06:00 UTC, about 1–2 a.m. Toronto time) from the schedule in `vercel.json` (set `CRON_SECRET`). It also runs the next time someone opens the dashboard, so it still happens without the schedule.
 
 ## Coordinator dashboard (`/admin`)
 

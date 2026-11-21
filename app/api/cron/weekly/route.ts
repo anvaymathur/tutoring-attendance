@@ -1,7 +1,7 @@
 import { closeFinishedWeek } from "@/lib/attendance";
 
 /**
- * Weekly job (see vercel.json): once a week is over, tutors with a blank
+ * Weekly job (see vercel.json), run after Friday ends: tutors with a blank
  * cell for that week are marked absent. Vercel sends CRON_SECRET as a bearer token.
  */
 export async function GET(request: Request) {
